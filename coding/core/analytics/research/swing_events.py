@@ -79,7 +79,7 @@ def find_impulses(series: NormalisedSeries, threshold: float, window_hours: int 
     Every sharp move: the normalised close is at least ``threshold`` above the lowest low of the last ``window_hours`` hours.
 
     The extreme is the highest high that no higher high follows within ``confirm_hours``; the next search starts ``gap_hours`` after that
-    confirmation, so episodes are separate. Moves whose extreme is not yet confirmed at the end of the data are left out.
+    confirmation and needs a fresh crossing of the threshold, so episodes are separate. Moves whose extreme is not yet confirmed at the end of the data are left out.
     """
     if window_hours < 1 or confirm_hours < 1 or gap_hours < 0:
         raise ValueError("window, confirmation and gap hours must be positive")
@@ -88,7 +88,10 @@ def find_impulses(series: NormalisedSeries, threshold: float, window_hours: int 
     count = len(series.close)
     while index < count:
         lowest = series.low[index - window_hours:index + 1].min()
-        if series.close[index] - lowest < threshold:
+        previous_lowest = series.low[max(0, index - 1 - window_hours):index].min()
+        crossed_now = series.close[index] - lowest >= threshold
+        crossed_before = series.close[index - 1] - previous_lowest >= threshold
+        if not crossed_now or crossed_before:                # only a FRESH crossing starts an episode (after a gap the move may already be old)
             index += 1
             continue
         followed = follow_extreme(series.high, index, confirm_hours)

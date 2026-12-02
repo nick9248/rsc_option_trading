@@ -55,25 +55,30 @@ def get_json(url: str, retries: int = 5):
 def deribit_page(currency: str, start_ms: int, end_ms: int) -> List[List[float]]:
     """Hourly perpetual candles [time_ms, open, high, low, close, volume, ""] from start_ms to end_ms."""
     body = get_json(f"{DERIBIT_URL}?instrument_name={currency}-PERPETUAL&start_timestamp={start_ms}&end_timestamp={end_ms}&resolution=60")
+    if "result" not in body:
+        raise RuntimeError(f"Deribit answered with an error: {body.get('error')}")
     result = body["result"]
-    return [[t, o, h, low, c, v, ""] for t, o, h, low, c, v in zip(result["ticks"], result["open"], result["high"], result["low"], result["close"],
-                                                                     result["volume"])]
+    ticks = result.get("ticks") or []                      # a window before the instrument existed holds no candles
+    return [[tick, opening, high, low, close, volume, ""] for tick, opening, high, low, close, volume
+            in zip(ticks, result["open"], result["high"], result["low"], result["close"], result["volume"])]
 
 
 def binance_page(symbol: str, start_ms: int) -> List[List[float]]:
     """Up to 1500 hourly candles of a Binance USDT perpetual starting at start_ms, with taker buy volume."""
     rows = get_json(f"{BINANCE_URL}?symbol={symbol}&interval=1h&startTime={start_ms}&limit={BINANCE_BARS_PER_REQUEST}")
-    return [[r[0], r[1], r[2], r[3], r[4], r[5], r[9]] for r in rows]
+    return [[row[0], row[1], row[2], row[3], row[4], row[5], row[9]] for row in rows]
 
 
-def collect(fetch: Callable[[int], List[List[float]]], start_ms: int, end_ms: int) -> List[List[float]]:
-    """Pages from start_ms until a page ends at or after end_ms or is empty; candles are unique by start time and sorted."""
+def collect(fetch: Callable[[int], List[List[float]]], start_ms: int, end_ms: int,
+            window_milliseconds: int = DERIBIT_BARS_PER_REQUEST * HOUR_MILLISECONDS) -> List[List[float]]:
+    """Pages from start_ms to end_ms; an empty page moves on by one window; candles are unique by start time and sorted."""
     candles = {}
     cursor = start_ms
     while cursor < end_ms:
         page = fetch(cursor)
         if not page:
-            break
+            cursor += window_milliseconds                   # nothing in this window (before the market existed): look at the next one
+            continue
         for row in page:
             candles[int(row[0])] = row
         last = int(page[-1][0])

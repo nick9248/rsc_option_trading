@@ -111,3 +111,12 @@ def test_bad_input_is_refused():
     series = normalise(*series_from_closes([100.0] * 10), RISE)
     with pytest.raises(ValueError):
         find_impulses(series, 0.1, window_hours=0)
+
+
+def test_after_the_gap_an_old_move_is_not_a_new_episode_but_a_fresh_crossing_is():
+    first = np.linspace(100, 130, 40)
+    second = np.linspace(130, 175, 40)                                       # a new 15% leg, well after the first (default 14 day gap)
+    highs, lows, closes = series_from_closes(np.concatenate([np.full(100, 100.0), first, np.full(600, 130.0), second, np.full(500, 175.0)]))
+    assert len(find_impulses(normalise(highs, lows, closes, RISE), move_threshold(0.15, RISE), confirm_hours=12)) == 2
+    highs, lows, closes = series_from_closes(np.concatenate([np.full(100, 100.0), first, np.full(1200, 130.0)]))
+    assert len(find_impulses(normalise(highs, lows, closes, RISE), move_threshold(0.15, RISE), confirm_hours=12)) == 1          # the old move is not counted again

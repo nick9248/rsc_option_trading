@@ -35,7 +35,8 @@ def percent(log_return: float) -> str:
 def excess(event: Dict, horizon: int, returns_key: str = "returns") -> Optional[float]:
     """The event's fade return minus the average fade return of every hour (None when the horizon is not covered)."""
     value = event[returns_key][horizon] if event[returns_key] else None
-    return None if value is None else value - event["baseline"][horizon]
+    benchmark = event["baseline"][horizon]
+    return None if value is None or benchmark is None else value - benchmark
 
 
 def summary_cell(events: Sequence[Dict], horizon: int, returns_key: str = "returns") -> str:
@@ -56,7 +57,7 @@ def quantiles(values: Sequence[float]) -> str:
     return " / ".join(f"{np.percentile(values, q):.2f}" for q in (10, 25, 50, 75, 90)) + f"  (n={len(values)})"
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main() -> int:
     """Print the discovery tables."""
     init_logging(task_name="study_fade_events", log_to_file=False)
     candles = {currency: load_candles(currency) for currency in ("BTC", "ETH")}
@@ -66,13 +67,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             for fraction in FRACTIONS:
                 for confirm in CONFIRM_HOURS:
                     store[(currency, direction, fraction, confirm)] = build_events(candles[currency], direction, fraction, confirm)
-    log = lambda text="": logger.info("%s", text)
+    def log(text: str = "") -> None:
+        logger.info("%s", text)
+
     log("TRAIN period: events confirmed before 2024-01-01. Fade return = trading against the move, in excess of the average fade return of every hour.")
     log("Interval: 95% cluster bootstrap (events in the same week, both coins, are one cluster). * = interval excludes zero. Horizons: 1, 2, 4, 8 weeks.")
     log()
     log("A. How many separate episodes (train)")
     for fraction in FRACTIONS:
-        counts = {f"{c} {'rise' if d == RISE else 'fall'}": len(store[(c, d, fraction, DEFAULT_CONFIRM)]) for c in candles for d in (RISE, FALL)}
+        counts = {f"{currency} {'rise' if direction == RISE else 'fall'}": len(store[(currency, direction, fraction, DEFAULT_CONFIRM)])
+                  for currency in candles for direction in (RISE, FALL)}
         log(f"  move >= {fraction:.0%} in 72 h, confirmation {DEFAULT_CONFIRM} h: {counts}")
     log()
     log("B. Does price reverse? Excess fade return by size, confirmation time and direction (pooled over BTC and ETH)")
@@ -80,15 +84,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         log(f"  {name}")
         for fraction in FRACTIONS:
             for confirm in CONFIRM_HOURS:
-                events = [e for (c, d, f, k), items in store.items() if f == fraction and k == confirm and (direction is None or d == direction) for e in items]
+                events = [e for (_, item_direction, item_fraction, item_confirm), items in store.items()
+                          if item_fraction == fraction and item_confirm == confirm and (direction is None or item_direction == direction) for e in items]
                 cells = " | ".join(summary_cell(events, h) for h in HORIZONS_HOURS)
                 log(f"    >={fraction:.0%} K={confirm:>2}h: {cells}")
     log()
     log(f"C. Regime at confirmation (move >= {DEFAULT_FRACTION:.0%}, K={DEFAULT_CONFIRM} h): is the price above its 200-day average?")
-    base = [e for (c, d, f, k), items in store.items() if f == DEFAULT_FRACTION and k == DEFAULT_CONFIRM for e in items]
+    base = [event for (_, _, item_fraction, item_confirm), items in store.items()
+            if item_fraction == DEFAULT_FRACTION and item_confirm == DEFAULT_CONFIRM for event in items]
     for direction, name in ((RISE, "rise"), (FALL, "fall")):
-        for flag, label in ((True, "above the average"), (False, "below the average")):
-            events = [e for e in base if e["direction"] == direction and e["above_average"] is flag]
+        for flag, label in ((True, "price above its 200-day average"), (False, "price below its 200-day average")):
+            events = [e for e in base if e["direction"] == direction and e["price_above_average"] is flag]
             log(f"  {name}, {label}: " + " | ".join(summary_cell(events, h) for h in HORIZONS_HOURS))
     log()
     log(f"D. Legs and retrace (move >= {DEFAULT_FRACTION:.0%}, K={DEFAULT_CONFIRM} h, window 14 days after the extreme)")
@@ -101,15 +107,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     log("  pullback depth BEFORE the second leg, percentiles: " + quantiles([e["retrace"].depth_before_second_leg for e in second]))
     confirmed = [e for e in second if e["second_returns"] is not None]
     log(f"  entering at the confirmation of the FIRST extreme (all events):      " + " | ".join(summary_cell(with_path, h) for h in HORIZONS_HOURS))
+    log("  NOTE: the second-extreme rows hold only events that LATER made a second leg: a condition known in hindsight, not a rule that could be followed live.")
     log(f"  entering at the confirmation of the SECOND extreme ({len(confirmed)} events): " + " | ".join(summary_cell(confirmed, h, "second_returns") for h in HORIZONS_HOURS))
     if len(confirmed) >= 9:
         depths = np.array([e["retrace"].depth_before_second_leg for e in confirmed])
         edges = np.percentile(depths, [33.3, 66.7])
         for label, mask in (("shallow", depths <= edges[0]), ("middle", (depths > edges[0]) & (depths <= edges[1])), ("deep", depths > edges[1])):
-            group = [e for e, keep in zip(confirmed, mask) if keep]
-            lo = min(e["retrace"].depth_before_second_leg for e in group)
-            hi = max(e["retrace"].depth_before_second_leg for e in group)
-            log(f"    second-leg entry, {label} pullback ({lo:.2f} to {hi:.2f}): " + " | ".join(summary_cell(group, h, "second_returns") for h in HORIZONS_HOURS))
+            group = [event for event, keep in zip(confirmed, mask) if keep]
+            if not group:
+                log(f"    second-leg entry, {label} pullback: no events")
+                continue
+            lowest = min(event["retrace"].depth_before_second_leg for event in group)
+            highest = max(event["retrace"].depth_before_second_leg for event in group)
+            log(f"    second-leg entry, {label} pullback ({lowest:.2f} to {highest:.2f}): " + " | ".join(summary_cell(group, h, "second_returns") for h in HORIZONS_HOURS))
     log()
     log(f"E. Pause: hours the close stays within a band of its confirmation close, and how it leaves (move >= {DEFAULT_FRACTION:.0%}, K={DEFAULT_CONFIRM} h)")
     for band in (0.03, 0.05, 0.08):

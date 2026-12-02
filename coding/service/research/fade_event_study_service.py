@@ -1,8 +1,9 @@
 """
 Builds the event table of the fade study from the downloaded hourly candles (read only, point in time).
 
-Every event is a sharp move (see core.analytics.research.swing_events) whose extreme was CONFIRMED before the cut-off date of the period studied. The test
-period (from 2024-01-01) is never read here: the study API takes a period and only "train" is accepted until the protocol's one-time test.
+Every event is a sharp move (see core.analytics.research.swing_events) whose extreme was CONFIRMED before the cut-off date of the period studied; events,
+confirmations and outcomes use only point-in-time candles. The one exception is the benchmark (see baseline_fade), a full-sample average of the train
+period. The test period (from 2024-01-01) is never read here: only "train" is accepted until the protocol's one-time test.
 """
 
 import csv
@@ -63,12 +64,17 @@ def load_candles(currency: str, source: str = "deribit", folder: Path = CANDLE_F
     return Candles(currency, data[:, 0], data[:, 1], data[:, 2], data[:, 3], None if np.isnan(data[:, 5]).all() else data[:, 5], data[:, 4])
 
 
-def baseline_fade(series: NormalisedSeries, time_ms: np.ndarray, end_ms: int, horizon: int) -> float:
-    """Mean fade log return from EVERY hour before ``end_ms`` whose horizon ends before it (the average drift against a move: the benchmark)."""
+def baseline_fade(series: NormalisedSeries, time_ms: np.ndarray, end_ms: int, horizon: int) -> Optional[float]:
+    """
+    Mean fade log return from EVERY hour before ``end_ms`` whose horizon ends before it: the average drift against a move, the benchmark.
+
+    It is a FULL-SAMPLE benchmark of the train period, so an event is compared with drift that includes later years: acceptable for discovery only, a
+    rule judged on the test period must use a benchmark known at the time. None when no hour qualifies.
+    """
     usable = np.where(time_ms < end_ms)[0]
     usable = usable[usable + horizon < len(series.close)]
     usable = usable[time_ms[usable + horizon] < end_ms]
-    return float(np.mean(series.close[usable] - series.close[usable + horizon]))
+    return float(np.mean(series.close[usable] - series.close[usable + horizon])) if len(usable) else None
 
 
 def build_events(candles: Candles, direction: int, fraction: float, confirm_hours: int, period: str = "train") -> List[Dict]:
@@ -93,9 +99,9 @@ def build_events(candles: Candles, direction: int, fraction: float, confirm_hour
     events = []
     for impulse in impulses:
         confirm = impulse.confirm_index
-        moving_average = np.mean(train.close[max(0, confirm - REGIME_HOURS):confirm + 1]) if confirm >= REGIME_HOURS else np.nan
-        # regime in the ORIGINAL price space: +1 when the move went with the 200-day average (a rise above it, a fall below it)
-        with_trend = None if np.isnan(moving_average) else bool(train.close[confirm] >= moving_average)
+        # the regime in the ORIGINAL price space (the normalised space is inverted for falls): is the price above its 200-day average at confirmation?
+        original_average = np.mean(candles.close[max(0, confirm - REGIME_HOURS):confirm + 1]) if confirm >= REGIME_HOURS else np.nan
+        price_above_average = None if np.isnan(original_average) else bool(candles.close[confirm] >= original_average)
         returns = fade_returns(train, impulse, HORIZONS_HOURS)
         path = retrace(train, impulse, RETRACE_WINDOW_HOURS, confirm_hours)
         second_returns = None
@@ -106,6 +112,6 @@ def build_events(candles: Candles, direction: int, fraction: float, confirm_hour
             "currency": candles.currency, "direction": direction, "fraction": fraction, "confirm_hours": confirm_hours,
             "confirm_ms": int(candles.time_ms[confirm]), "extreme_ms": int(candles.time_ms[impulse.extreme_index]), "size": impulse.size,
             "cluster": int(candles.time_ms[confirm]) // WEEK_MILLISECONDS, "returns": returns, "baseline": baselines,
-            "above_average": with_trend, "retrace": path, "second_returns": second_returns,
+            "price_above_average": price_above_average, "retrace": path, "second_returns": second_returns,
             "pauses": {band: pause_hours(train, confirm, band, RETRACE_WINDOW_HOURS) for band in PAUSE_BANDS}})
     return events
