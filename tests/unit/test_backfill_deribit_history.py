@@ -2,7 +2,13 @@
 
 import csv
 import gzip
+import http.client
+import io
+import json
+import urllib.error
 from datetime import datetime, timezone
+
+import pytest
 
 from scripts import backfill_deribit_history as history
 
@@ -21,8 +27,8 @@ def test_months_run_from_the_first_to_the_last_inclusive_across_a_new_year():
 def test_paging_keeps_trades_that_share_the_millisecond_of_a_page_border_and_each_trade_once(monkeypatch):
     everything = [trade("a", 1000), trade("b", 2000), trade("c", 2000), trade("d", 2000), trade("e", 3000)]     # three share 2000, the page border
 
-    def fake_page(currency, start_ms, end_ms):                       # three trades per page, ascending, inclusive start
-        rows = [row for row in everything if start_ms <= row["timestamp"] <= end_ms]
+    def fake_page(currency, start_milliseconds, end_milliseconds):               # three trades per page, ascending, inclusive start
+        rows = [row for row in everything if start_milliseconds <= row["timestamp"] <= end_milliseconds]
         return {"trades": rows[:3], "has_more": len(rows) > 3}
     monkeypatch.setattr(history, "fetch_page", fake_page)
     monkeypatch.setattr(history, "PAUSE_SECONDS", 0.0)
@@ -53,29 +59,52 @@ def test_a_month_is_written_whole_or_not_at_all(tmp_path):
 
 def test_a_full_page_inside_one_millisecond_is_refused_instead_of_losing_trades(monkeypatch):
     monkeypatch.setattr(history, "PAGE_SIZE", 3)
-    monkeypatch.setattr(history, "fetch_page", lambda currency, start, end: {"trades": [trade(str(i), 5000) for i in range(3)], "has_more": True})
-    try:
+    monkeypatch.setattr(history, "fetch_page", lambda currency, start, end: {"trades": [trade(str(index), 5000) for index in range(3)], "has_more": True})
+    with pytest.raises(RuntimeError, match="one millisecond"):
         history.download_month("BTC", datetime.fromtimestamp(0, timezone.utc), datetime.fromtimestamp(10, timezone.utc))
-    except RuntimeError as error:
-        assert "one millisecond" in str(error)
-    else:
-        raise AssertionError("the loss was not refused")
 
 
-def test_an_error_answer_stops_at_once_with_the_servers_message(monkeypatch):
-    import io
-    import json
-    monkeypatch.setattr(history.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(json.dumps({"error": {"message": "bad parameter"}}).encode()))
-    try:
+def answers(monkeypatch, *bodies):
+    """Make urlopen return the bodies in turn (an exception instance is raised instead)."""
+    queue = list(bodies)
+
+    def fake(request, timeout):
+        body = queue.pop(0)
+        if isinstance(body, Exception):
+            raise body
+        return io.BytesIO(json.dumps(body).encode())
+    monkeypatch.setattr(history.urllib.request, "urlopen", fake)
+    monkeypatch.setattr(history.time, "sleep", lambda seconds: None)
+    return queue
+
+
+def test_a_permanent_error_reply_stops_at_once_with_the_servers_message(monkeypatch):
+    queue = answers(monkeypatch, {"error": {"message": "bad parameter"}}, {"result": {"trades": []}})
+    with pytest.raises(RuntimeError, match="bad parameter"):
         history.fetch_page("BTC", 0, 1)
-    except RuntimeError as error:
-        assert "bad parameter" in str(error)
-    else:
-        raise AssertionError("an error body was accepted")
+    assert len(queue) == 1                                                       # not retried
 
 
-def test_the_arguments_are_checked(capsys):
-    import pytest
-    for arguments in (["--currency", "BTC", "--from", "2026-11", "--to", "2019-01"], ["--currency", "BTC", "--from", "nope", "--to", "2019-01"]):
+def test_temporary_failures_are_retried_and_then_succeed(monkeypatch):
+    good = {"result": {"trades": [], "has_more": False}}
+    answers(monkeypatch, {"error": {"message": "Too many requests"}}, http.client.IncompleteRead(b"x"), urllib.error.URLError("down"), good)
+    assert history.fetch_page("BTC", 0, 1) == good["result"]
+
+
+def test_a_server_that_keeps_failing_raises_after_the_last_attempt(monkeypatch):
+    answers(monkeypatch, *[urllib.error.URLError("down")] * history.RETRIES)
+    with pytest.raises(RuntimeError, match="kept failing"):
+        history.fetch_page("BTC", 0, 1)
+
+
+def test_the_arguments_are_checked():
+    for arguments in (["--currency", "BTC", "--from", "2026-11", "--to", "2019-01"], ["--currency", "BTC", "--from", "nope", "--to", "2026-11"]):
         with pytest.raises(SystemExit):
             history.main(arguments)
+
+
+def test_an_empty_month_is_not_written_so_it_is_asked_again(monkeypatch, tmp_path):
+    monkeypatch.setattr(history, "OUTPUT_FOLDER", tmp_path)
+    monkeypatch.setattr(history, "download_month", lambda currency, start, end: [])
+    history.main(["--currency", "ETH", "--from", "2019-01", "--to", "2019-01"])
+    assert not list(tmp_path.rglob("*.csv.gz"))

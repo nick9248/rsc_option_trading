@@ -20,6 +20,7 @@ import json
 import logging
 import sys
 import time
+import http.client
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 HISTORY_URL = "https://history.deribit.com/api/v2/public/get_last_trades_by_currency_and_time"
 PAGE_SIZE = 1000
 PAUSE_SECONDS = 0.12
+TEMPORARY_ERROR_WORDS = ("too many", "rate", "limit", "busy", "unavailable", "timeout", "overload")
 SETTLE_DAYS = 1
 """A month is fetched only this many days after it ended, so the history server has indexed its last hours."""
 RETRIES = 6
@@ -55,24 +57,39 @@ def months_between(first: datetime, last: datetime) -> Iterator[Tuple[datetime, 
         year, month = following
 
 
-def fetch_page(currency: str, start_ms: int, end_ms: int) -> Dict:
-    """One page of trades (ascending), retrying with growing pauses; raises RuntimeError when the server keeps failing."""
-    url = f"{HISTORY_URL}?currency={currency}&kind=option&start_timestamp={start_ms}&end_timestamp={end_ms}&count={PAGE_SIZE}&sorting=asc"
+def fetch_page(currency: str, start_milliseconds: int, end_milliseconds: int) -> Dict:
+    """
+    One page of trades (ascending). Network errors, truncated answers, HTTP 429 and 5xx, and error replies about rate or load are retried with growing
+    pauses; any other error reply (a bad parameter) stops at once with the server's message.
+
+    Raises:
+        RuntimeError: when the server keeps failing or answers with a permanent error.
+    """
+    url = (f"{HISTORY_URL}?currency={currency}&kind=option&start_timestamp={start_milliseconds}&end_timestamp={end_milliseconds}"
+           f"&count={PAGE_SIZE}&sorting=asc")
+    failure: Optional[str] = None
     for attempt in range(1, RETRIES + 1):
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "research-client"})
             with urllib.request.urlopen(request, timeout=60) as response:
                 body = json.load(response)
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ConnectionError) as error:
-            logger.warning("request failed (%s), attempt %d of %d", error, attempt, RETRIES)
-            if attempt == RETRIES:
-                raise RuntimeError(f"the history server kept failing for {url}") from error
+            if "result" in body and "trades" in body["result"]:
+                return body["result"]
+            message = str(body.get("error"))
+            if any(word in message.lower() for word in TEMPORARY_ERROR_WORDS):
+                failure = f"temporary error reply: {message}"
+            else:
+                raise RuntimeError(f"the history server answered with an error for {url}: {message}")
+        except urllib.error.HTTPError as error:
+            if error.code != 429 and error.code < 500:
+                raise RuntimeError(f"the history server refused {url}: HTTP {error.code} {error.read()[:300]!r}") from error
+            failure = f"HTTP {error.code}"
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ConnectionError, http.client.HTTPException) as error:
+            failure = str(error)
+        logger.warning("request failed (%s), attempt %d of %d", failure, attempt, RETRIES)
+        if attempt < RETRIES:
             time.sleep(2 * attempt)
-            continue
-        if "result" not in body:
-            raise RuntimeError(f"the history server answered with an error for {url}: {body.get('error')}")
-        return body["result"]
-    raise RuntimeError("unreachable")
+    raise RuntimeError(f"the history server kept failing for {url}: {failure}")
 
 
 def download_month(currency: str, start: datetime, end: datetime) -> List[Dict]:
@@ -85,9 +102,9 @@ def download_month(currency: str, start: datetime, end: datetime) -> List[Dict]:
         RuntimeError: when a FULL page lies in one single millisecond: the API cannot page inside a millisecond, so trades would be lost silently.
     """
     trades: Dict[str, Dict] = {}
-    cursor, end_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000) - 1
-    while cursor <= end_ms:
-        result = fetch_page(currency, cursor, end_ms)
+    cursor, end_milliseconds = int(start.timestamp() * 1000), int(end.timestamp() * 1000) - 1
+    while cursor <= end_milliseconds:
+        result = fetch_page(currency, cursor, end_milliseconds)
         page = result["trades"]
         for trade in page:
             trades[trade["trade_id"]] = trade
@@ -133,16 +150,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     now = datetime.now(timezone.utc)
     for start, end in months_between(first, last):
         if end + timedelta(days=SETTLE_DAYS) > now:
-            logger.info("%s: not finished and settled yet, skipped", start.strftime("%Y-%m"))
+            logger.warning("%s: not finished and settled yet, NOT downloaded", start.strftime("%Y-%m"))
             continue
         path = OUTPUT_FOLDER / arguments.currency / f"{start.strftime('%Y-%m')}.csv.gz"
         if path.exists():
             continue
         began = time.time()
         trades = download_month(arguments.currency, start, end)
-        write_month(path, trades)
         if not trades:
-            logger.warning("%s %s: the server returned NO trades (normal only before options existed); the file is written, check it", arguments.currency, start.strftime("%Y-%m"))
+            logger.warning("%s %s: the server returned NO trades; nothing written (it is asked again on the next run; normal only before options existed)",
+                           arguments.currency, start.strftime("%Y-%m"))
+            continue
+        write_month(path, trades)
         logger.info("%s %s: %s trades, %.0f s", arguments.currency, start.strftime("%Y-%m"), f"{len(trades):,}", time.time() - began)
     return 0
 
