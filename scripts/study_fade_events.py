@@ -13,11 +13,11 @@ from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 
+from coding.core.analytics.research.indicators import RELATIVE_STRENGTH_PERIODS
 from coding.core.analytics.research.swing_events import FALL, RISE
-from coding.core.analytics.research.indicators import RSI_PERIODS
 from coding.core.analytics.validation.edge_evaluation import cluster_bootstrap
 from coding.core.logging.logging_setup import init_logging
-from coding.service.research.fade_event_study_service import HORIZONS_HOURS, TAIL_SIZES, build_events, load_candles
+from coding.service.research.fade_event_study_service import HORIZONS_HOURS, TAIL_SIZES, build_events, load_candles, reversal_threshold, train_tail_benchmark
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ def tail_cell(events: Sequence[Dict]) -> str:
         return f"n={len(usable)} (too few)"
     parts = []
     for size in TAIL_SIZES:
-        threshold = -np.log(1.0 - size)
+        threshold = reversal_threshold(size)
         share = np.mean([event["reversal"] >= threshold for event in usable])
         benchmark = np.mean([event["baseline_tail"][size] for event in usable])
         parts.append(f">={size:.0%}: {share:.0%} (all hours {benchmark:.0%})")
@@ -86,12 +86,13 @@ def main() -> int:
     init_logging(task_name="study_fade_events", log_to_file=False)
     candles = {currency: load_candles(currency) for currency in ("BTC", "ETH")}
     takers = {currency: load_candles(currency, "binance") for currency in candles}
+    benchmarks = {(currency, direction): train_tail_benchmark(candles[currency], direction) for currency in candles for direction in (RISE, FALL)}
     store: Dict = {}
     for currency in candles:
         for direction in (RISE, FALL):
             for fraction in FRACTIONS:
                 for confirm in CONFIRM_HOURS:
-                    store[(currency, direction, fraction, confirm)] = build_events(candles[currency], direction, fraction, confirm, taker=takers[currency])
+                    store[(currency, direction, fraction, confirm)] = build_events(candles[currency], direction, fraction, confirm, taker=takers[currency], tail_benchmark=benchmarks[(currency, direction)])
     def log(text: str = "") -> None:
         logger.info("%s", text)
 
@@ -163,9 +164,9 @@ def main() -> int:
         log(f"  {name}: {tail_cell(group)}")
     log()
     log("G. RSI (simple average, daily steps) stretched in the direction of the move at confirmation: >=70 after a rise, <=30 after a fall")
-    for period in RSI_PERIODS:
-        compare_states(log, f"RSI {period} days stretched?", [event for event in base if event["rsi_stretched"][period] is not None],
-                       lambda event, period=period: event["rsi_stretched"][period])
+    for period in RELATIVE_STRENGTH_PERIODS:
+        compare_states(log, f"RSI {period} days stretched?", [event for event in base if event["relative_strength_stretched"][period] is not None],
+                       lambda event, period=period: event["relative_strength_stretched"][period])
     log()
     log("H. Taker pressure in the direction of the move (share of volume bought by takers for a rise, sold for a fall), Binance, from 2019-09")
     with_pressure = [event for event in base if event["pressure"] is not None]
