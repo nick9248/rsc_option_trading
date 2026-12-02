@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 HISTORY_URL = "https://history.deribit.com/api/v2/public/get_last_trades_by_currency_and_time"
 PAGE_SIZE = 1000
 PAUSE_SECONDS = 0.12
-TEMPORARY_ERROR_WORDS = ("too many", "rate", "limit", "busy", "unavailable", "timeout", "overload")
+TEMPORARY_ERROR_WORDS = ("too many requests", "rate limit", "too busy", "temporarily unavailable", "timed out", "overloaded")
 SETTLE_DAYS = 1
 """A month is fetched only this many days after it ended, so the history server has indexed its last hours."""
 RETRIES = 6
@@ -84,7 +84,7 @@ def fetch_page(currency: str, start_milliseconds: int, end_milliseconds: int) ->
             if error.code != 429 and error.code < 500:
                 raise RuntimeError(f"the history server refused {url}: HTTP {error.code} {error.read()[:300]!r}") from error
             failure = f"HTTP {error.code}"
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ConnectionError, http.client.HTTPException) as error:
+        except (OSError, json.JSONDecodeError, http.client.HTTPException) as error:            # network, TLS, truncated or garbled answers
             failure = str(error)
         logger.warning("request failed (%s), attempt %d of %d", failure, attempt, RETRIES)
         if attempt < RETRIES:
@@ -100,6 +100,7 @@ def download_month(currency: str, start: datetime, end: datetime) -> List[Dict]:
 
     Raises:
         RuntimeError: when a FULL page lies in one single millisecond: the API cannot page inside a millisecond, so trades would be lost silently.
+            (Known limit: more than one page of trades in one millisecond is not expected; if it happens the run stops loudly, never silently.)
     """
     trades: Dict[str, Dict] = {}
     cursor, end_milliseconds = int(start.timestamp() * 1000), int(end.timestamp() * 1000) - 1

@@ -5,6 +5,7 @@ import gzip
 import http.client
 import io
 import json
+import ssl
 import urllib.error
 from datetime import datetime, timezone
 
@@ -39,8 +40,8 @@ def test_paging_keeps_trades_that_share_the_millisecond_of_a_page_border_and_eac
 def test_a_page_made_of_one_millisecond_moves_on_and_non_numeric_ids_sort(monkeypatch):
     rows = [trade("ETH-2", 5000, 2), trade("ETH-1", 5000, 1)]
 
-    def fake_page(currency, start_ms, end_ms):
-        page = [row for row in rows if start_ms <= row["timestamp"] <= end_ms]
+    def fake_page(currency, start_milliseconds, end_milliseconds):
+        page = [row for row in rows if start_milliseconds <= row["timestamp"] <= end_milliseconds]
         return {"trades": page, "has_more": bool(page)}
     monkeypatch.setattr(history, "fetch_page", fake_page)
     monkeypatch.setattr(history, "PAUSE_SECONDS", 0.0)
@@ -87,7 +88,7 @@ def test_a_permanent_error_reply_stops_at_once_with_the_servers_message(monkeypa
 
 def test_temporary_failures_are_retried_and_then_succeed(monkeypatch):
     good = {"result": {"trades": [], "has_more": False}}
-    answers(monkeypatch, {"error": {"message": "Too many requests"}}, http.client.IncompleteRead(b"x"), urllib.error.URLError("down"), good)
+    answers(monkeypatch, {"error": {"message": "Too many requests"}}, ssl.SSLError("reset"), http.client.IncompleteRead(b"x"), urllib.error.URLError("down"), good)
     assert history.fetch_page("BTC", 0, 1) == good["result"]
 
 
