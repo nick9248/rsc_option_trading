@@ -76,35 +76,33 @@ def follow_extreme(high: np.ndarray, first_index: int, confirm_hours: int) -> Op
 
 def find_impulses(series: NormalisedSeries, threshold: float, window_hours: int = 72, confirm_hours: int = 24, gap_hours: int = 336) -> List[Impulse]:
     """
-    Every sharp move: the normalised close is at least ``threshold`` above the lowest low of the last ``window_hours`` hours.
+    Every sharp move that is CONFIRMED: a bar whose high is the highest of the ``window_hours`` before it, with no higher high in the next
+    ``confirm_hours``, and at least ``threshold`` above the lowest low of the window up to and including it. The event exists from the confirmation bar
+    on (extreme index + confirm_hours); nothing about it was knowable earlier.
 
-    The extreme is the highest high that no higher high follows within ``confirm_hours``; the next search starts ``gap_hours`` after that
-    confirmation and needs a fresh crossing of the threshold, so episodes are separate. Moves whose extreme is not yet confirmed at the end of the data are left out.
+    The next search starts ``gap_hours`` after a confirmation, so episodes are separate. A peak whose confirmation lies beyond the data is left out.
     """
     if window_hours < 1 or confirm_hours < 1 or gap_hours < 0:
         raise ValueError("window, confirmation and gap hours must be positive")
     impulses: List[Impulse] = []
-    index = window_hours
     count = len(series.close)
-    while index < count:
-        lowest = series.low[index - window_hours:index + 1].min()
-        previous_lowest = series.low[max(0, index - 1 - window_hours):index].min()
-        crossed_now = series.close[index] - lowest >= threshold
-        crossed_before = series.close[index - 1] - previous_lowest >= threshold
-        if not crossed_now or crossed_before:                # only a FRESH crossing starts an episode (after a gap the move may already be old)
-            index += 1
+    extreme = window_hours
+    while extreme + confirm_hours < count:
+        high_here = series.high[extreme]
+        is_window_peak = high_here >= series.high[extreme - window_hours:extreme + 1].max()
+        is_confirmed = series.high[extreme + 1:extreme + confirm_hours + 1].max() <= high_here        # no HIGHER high; a tie does not move the extreme
+        if not (is_window_peak and is_confirmed):
+            extreme += 1
             continue
-        peak = index - window_hours + int(np.argmax(series.high[index - window_hours:index + 1]))          # a wick high before the crossing bar counts
-        followed = follow_extreme(series.high, peak, confirm_hours)
-        if followed is None:
-            break
-        extreme, confirm = followed
-        if confirm >= count:
-            break
-        first = max(0, extreme - window_hours)
+        first = extreme - window_hours
         start = first + int(np.argmin(series.low[first:extreme + 1]))
-        impulses.append(Impulse(series.direction, start, extreme, confirm, float(series.high[extreme] - series.low[start])))
-        index = confirm + gap_hours
+        size = float(high_here - series.low[start])
+        if size < threshold:
+            extreme += 1
+            continue
+        confirm = extreme + confirm_hours
+        impulses.append(Impulse(series.direction, start, extreme, confirm, size))
+        extreme = confirm + gap_hours
     return impulses
 
 
@@ -157,21 +155,21 @@ def retrace(series: NormalisedSeries, impulse: Impulse, window_hours: int = 336,
 
 def pause_hours(series: NormalisedSeries, confirm_index: int, band: float, window_hours: int = 336) -> Optional[Tuple[int, int]]:
     """
-    How long the normalised close stays within +-``band`` (a fraction, 0.05 for 5%) of its close at the confirmation bar.
+    How long the close stays within +-``band`` (a fraction, 0.05 for 5%) of its close at the confirmation bar, the band being symmetric in ORIGINAL price.
 
     Returns:
-        (hours until it leaves the band, +1 if it left upward i.e. the move continued, -1 if downward i.e. it reversed), (window, 0) when it never
-        left within the window, None when the data does not cover the window.
+        (hours until it leaves the band, +1 if it left WITH the move i.e. the move continued, -1 if AGAINST it i.e. it reversed), (window, 0) when it
+        never left within the window, None when the data does not cover the window.
     """
     if confirm_index + window_hours >= len(series.close):
         return None
     reference = series.close[confirm_index]
-    limit = math.log(1.0 + band)
-    lower = -math.log(1.0 - band)
+    with_move = move_threshold(band, series.direction)
+    against_move = -move_threshold(band, -series.direction)
     for hours in range(1, window_hours + 1):
         change = series.close[confirm_index + hours] - reference
-        if change >= limit:
+        if change >= with_move:
             return hours, 1
-        if change <= -lower:
+        if change <= against_move:
             return hours, -1
     return window_hours, 0

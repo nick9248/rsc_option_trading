@@ -89,6 +89,13 @@ def collect(fetch: Callable[[int], List[List[float]]], start_ms: int, end_ms: in
     return [candles[key] for key in sorted(candles) if key < end_ms]
 
 
+def missing_hours(rows: Sequence[Sequence]) -> int:
+    """Hours missing between the first and the last candle (the study refuses a series with gaps, so report them at download time)."""
+    if len(rows) < 2:
+        return 0
+    return int((int(rows[-1][0]) - int(rows[0][0])) // HOUR_MILLISECONDS + 1 - len(rows))
+
+
 def write(path: Path, rows: Sequence[Sequence]) -> None:
     """Write the candles to a .part file and rename it."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -109,10 +116,10 @@ def main() -> int:
     for currency in ("BTC", "ETH"):
         rows = collect(lambda cursor: deribit_page(currency, cursor, min(cursor + DERIBIT_BARS_PER_REQUEST * HOUR_MILLISECONDS, now_ms)), start_deribit, now_ms)
         write(OUTPUT_FOLDER / f"deribit_{currency}_1h.csv.gz", rows)
-        logger.info("Deribit %s: %d hourly candles", currency, len(rows))
-        rows = collect(lambda cursor: binance_page(f"{currency}USDT", cursor), start_binance, now_ms)
+        logger.info("Deribit %s: %d hourly candles, %d hours missing", currency, len(rows), missing_hours(rows))
+        rows = collect(lambda cursor: binance_page(f"{currency}USDT", cursor), start_binance, now_ms, BINANCE_BARS_PER_REQUEST * HOUR_MILLISECONDS)
         write(OUTPUT_FOLDER / f"binance_{currency}_1h.csv.gz", rows)
-        logger.info("Binance %s: %d hourly candles", currency, len(rows))
+        logger.info("Binance %s: %d hourly candles, %d hours missing", currency, len(rows), missing_hours(rows))
     return 0
 
 
