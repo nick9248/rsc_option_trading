@@ -13,10 +13,11 @@ from typing import Dict, List, Optional, Sequence
 
 import numpy as np
 
+from coding.core.analytics.research.indicators import RELATIVE_STRENGTH_PERIODS
 from coding.core.analytics.research.swing_events import FALL, RISE
 from coding.core.analytics.validation.edge_evaluation import cluster_bootstrap
 from coding.core.logging.logging_setup import init_logging
-from coding.service.research.fade_event_study_service import HORIZONS_HOURS, build_events, load_candles
+from coding.service.research.fade_event_study_service import HORIZONS_HOURS, TAIL_SIZES, build_events, load_candles, reversal_threshold, train_tail_benchmark
 
 logger = logging.getLogger(__name__)
 
@@ -57,16 +58,41 @@ def quantiles(values: Sequence[float]) -> str:
     return " / ".join(f"{np.percentile(values, level):.2f}" for level in (10, 25, 50, 75, 90)) + f"  (n={len(values)})"
 
 
+def tail_cell(events: Sequence[Dict]) -> str:
+    """Share of events whose next 4 weeks reversed by 10% and by 15% against the move, next to the share over all hours (the benchmark)."""
+    usable = [event for event in events if event["reversal"] is not None and event["baseline_tail"] is not None]
+    if len(usable) < 5:
+        return f"n={len(usable)} (too few)"
+    parts = []
+    for size in TAIL_SIZES:
+        threshold = reversal_threshold(size)
+        share = np.mean([event["reversal"] >= threshold for event in usable])
+        benchmark = np.mean([event["baseline_tail"][size] for event in usable])
+        parts.append(f">={size:.0%}: {share:.0%} (all hours {benchmark:.0%})")
+    return " ; ".join(parts) + f"  n={len(usable)}"
+
+
+def compare_states(log, title: str, events: Sequence[Dict], state_of) -> None:
+    """Print the fade return and tail shares for events in a state and for the others of the same sample."""
+    log(f"  {title}")
+    for label, wanted in (("yes", True), ("no", False)):
+        group = [event for event in events if state_of(event) is wanted]
+        log(f"    {label}: " + " | ".join(summary_cell(group, horizon) for horizon in HORIZONS_HOURS[:3]))
+        log(f"        tail: {tail_cell(group)}")
+
+
 def main() -> int:
     """Print the discovery tables."""
     init_logging(task_name="study_fade_events", log_to_file=False)
     candles = {currency: load_candles(currency) for currency in ("BTC", "ETH")}
+    takers = {currency: load_candles(currency, "binance") for currency in candles}
+    benchmarks = {(currency, direction): train_tail_benchmark(candles[currency], direction) for currency in candles for direction in (RISE, FALL)}
     store: Dict = {}
     for currency in candles:
         for direction in (RISE, FALL):
             for fraction in FRACTIONS:
                 for confirm in CONFIRM_HOURS:
-                    store[(currency, direction, fraction, confirm)] = build_events(candles[currency], direction, fraction, confirm)
+                    store[(currency, direction, fraction, confirm)] = build_events(candles[currency], direction, fraction, confirm, taker=takers[currency], tail_benchmark=benchmarks[(currency, direction)])
     def log(text: str = "") -> None:
         logger.info("%s", text)
 
@@ -131,6 +157,23 @@ def main() -> int:
         never = sum(1 for row in rows if row[1] == 0) / max(len(rows), 1)
         log(f"  band +-{band:.0%}: left toward the fade {reversed_share:.0%}, continued with the move {continued_share:.0%}, stayed 14 days {never:.0%} "
             f"(n={len(rows)}); hours until it left, percentiles: {quantiles(hours)}")
+    log()
+    log(f"F. Tail: how often does price reverse by 10 or 15% within 4 weeks of confirmation? (move >= {DEFAULT_FRACTION:.0%}, K={DEFAULT_CONFIRM} h)")
+    for direction, name in ((None, "all"), (RISE, "after a rise"), (FALL, "after a fall")):
+        group = [event for event in base if direction is None or event["direction"] == direction]
+        log(f"  {name}: {tail_cell(group)}")
+    log()
+    log("G. RSI (simple average, daily steps) stretched in the direction of the move at confirmation: >=70 after a rise, <=30 after a fall")
+    for period in RELATIVE_STRENGTH_PERIODS:
+        compare_states(log, f"RSI {period} days stretched?", [event for event in base if event["relative_strength_stretched"][period] is not None],
+                       lambda event, period=period: event["relative_strength_stretched"][period])
+    log()
+    log("H. Taker pressure in the direction of the move (share of volume bought by takers for a rise, sold for a fall), Binance, from 2019-09")
+    with_pressure = [event for event in base if event["pressure"] is not None]
+    log(f"  events with taker data: {len(with_pressure)} of {len(base)}")
+    compare_states(log, "pressure FADING (last 24 h share below the share of the 72 h before)?", with_pressure,
+                   lambda event: event["pressure"]["recent"] < event["pressure"]["prior"])
+    compare_states(log, "pressure OVER (last 24 h taker share on the move's side below 50%)?", with_pressure, lambda event: event["pressure"]["recent"] < 0.5)
     return 0
 
 
