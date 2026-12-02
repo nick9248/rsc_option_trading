@@ -16,6 +16,7 @@ from typing import Dict, List, Optional
 
 import numpy as np
 
+from coding.core.analytics.research.indicators import rsi_states, taker_pressure
 from coding.core.analytics.research.swing_events import (
     NormalisedSeries, fade_returns, find_impulses, move_threshold, normalise, pause_hours, retrace)
 
@@ -30,6 +31,9 @@ REGIME_HOURS = 4800
 """200 days of hourly closes."""
 RETRACE_WINDOW_HOURS = 336
 PAUSE_BANDS = (0.03, 0.05, 0.08)
+TAIL_HORIZON_HOURS = 672
+TAIL_SIZES = (0.10, 0.15)
+"""A reversal of 10 or 15% (against the move) within 4 weeks: the kind of move a far out-of-the-money option needs."""
 WEEK_MILLISECONDS = 7 * 24 * 3_600_000
 
 
@@ -79,11 +83,29 @@ def baseline_fade(series: NormalisedSeries, time_ms: np.ndarray, end_ms: int, ho
     return float(np.mean(series.close[usable] - series.close[usable + horizon])) if len(usable) else None
 
 
-def build_events(candles: Candles, direction: int, fraction: float, confirm_hours: int, period: str = "train") -> List[Dict]:
+def reversal_threshold(size: float) -> float:
+    """A reversal of the given size (0.10 for 10%) in the normalised log space (the price falls by that share, whatever the original direction)."""
+    return -float(np.log(1.0 - size))
+
+
+def baseline_tail(series: NormalisedSeries, time_ms: np.ndarray, end_ms: int) -> Optional[Dict[float, float]]:
+    """Share of EVERY hour before end_ms (its 4-week window also ending before it) whose next 4 weeks reversed by each tail size. Full-sample benchmark."""
+    cut = int(np.searchsorted(time_ms, end_ms))
+    lows = series.low[1:cut]
+    if len(lows) < TAIL_HORIZON_HOURS:
+        return None
+    lowest_after = np.lib.stride_tricks.sliding_window_view(lows, TAIL_HORIZON_HOURS).min(axis=1)
+    reversal = series.close[:len(lowest_after)] - lowest_after
+    return {size: float(np.mean(reversal >= reversal_threshold(size))) for size in TAIL_SIZES}
+
+
+def build_events(candles: Candles, direction: int, fraction: float, confirm_hours: int, period: str = "train",
+                 taker: Optional[Candles] = None) -> List[Dict]:
     """
     The events of one coin, direction, move size and confirmation time, with their outcomes and context.
 
     Args:
+        taker: Binance candles of the same coin (hourly, with taker buy volume) for the pressure feature; None leaves it out.
         period: Only "train" is accepted: the test period must not be read before the protocol's one-time test.
 
     Raises:
@@ -98,6 +120,9 @@ def build_events(candles: Candles, direction: int, fraction: float, confirm_hour
     train = NormalisedSeries(series.high[:cut], series.low[:cut], series.close[:cut], direction)
     impulses = find_impulses(train, move_threshold(fraction, direction), confirm_hours=confirm_hours)
     baselines = {horizon: baseline_fade(train, candles.time_ms[:cut], end_ms, horizon) for horizon in HORIZONS_HOURS}
+    tails = baseline_tail(train, candles.time_ms, end_ms)
+    has_taker = taker is not None and taker.taker_buy_volume is not None
+    taker_index = {int(moment): position for position, moment in enumerate(taker.time_ms)} if has_taker else {}
     events = []
     for impulse in impulses:
         confirm = impulse.confirm_index
@@ -110,7 +135,12 @@ def build_events(candles: Candles, direction: int, fraction: float, confirm_hour
         if path is not None and path.second_confirm_index is not None:
             second = type(impulse)(direction, impulse.start_index, path.second_extreme_index, path.second_confirm_index, impulse.size)
             second_returns = fade_returns(train, second, HORIZONS_HOURS)
+        window = train.low[confirm + 1:confirm + 1 + TAIL_HORIZON_HOURS]
+        reversal = float(train.close[confirm] - window.min()) if len(window) == TAIL_HORIZON_HOURS else None
+        position = taker_index.get(int(candles.time_ms[confirm]))
+        pressure = taker_pressure(taker.taker_buy_volume, taker.volume, position, direction) if position is not None else None
         events.append({
+            "reversal": reversal, "baseline_tail": tails, "rsi_stretched": rsi_states(candles.close, confirm, direction), "pressure": pressure,
             "currency": candles.currency, "direction": direction, "fraction": fraction, "confirm_hours": confirm_hours,
             "confirm_ms": int(candles.time_ms[confirm]), "extreme_ms": int(candles.time_ms[impulse.extreme_index]), "size": impulse.size,
             "cluster": int(candles.time_ms[confirm]) // WEEK_MILLISECONDS, "returns": returns, "baseline": baselines,
