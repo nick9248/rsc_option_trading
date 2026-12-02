@@ -131,3 +131,31 @@ def test_a_wick_high_before_the_closing_crossing_is_the_extreme():
     impulse = find_impulses(series, move_threshold(0.15, RISE), confirm_hours=24)[0]
     assert impulse.extreme_index == 112
     assert impulse.size == pytest.approx(math.log(1.40))
+
+
+def test_an_event_is_confirmed_only_after_its_extreme_and_never_before_the_information_existed():
+    # a peak, then 30 hours later a new low, then a recovery close to the peak: the peak (+30%) was confirmed 12 hours after it, before the dip
+    path = np.concatenate([np.full(100, 100.0), np.linspace(100, 130, 30), np.linspace(130, 104, 30), np.linspace(104, 128, 30), np.full(400, 128.0)])
+    highs, lows, closes = series_from_closes(path)
+    series = normalise(highs, lows, closes, RISE)
+    impulses = find_impulses(series, move_threshold(0.15, RISE), confirm_hours=12)
+    assert impulses and impulses[0].extreme_index == 129 and impulses[0].confirm_index == 141
+    assert all(impulse.size >= move_threshold(0.15, RISE) for impulse in impulses)
+
+
+def test_the_pause_band_is_symmetric_in_original_price_for_a_fall_too():
+    base = np.concatenate([np.full(100, 100.0), np.linspace(100, 70, 30), np.full(40, 70.0), np.linspace(70, 73.6, 6), np.full(400, 73.6)])
+    highs, lows, closes = series_from_closes(base)
+    series = normalise(highs, lows, closes, FALL)
+    impulse = find_impulses(series, move_threshold(0.20, FALL), confirm_hours=12)[0]
+    entry = closes[impulse.confirm_index]
+    up_five = entry * 1.05                                       # +5% in original price is AGAINST a fall
+    hours, outcome = pause_hours(series, impulse.confirm_index, band=0.05, window_hours=200)
+    first_above = next(offset for offset in range(1, 200) if closes[impulse.confirm_index + offset] >= up_five - 1e-9)
+    assert outcome == -1 and hours == first_above
+    down_five = entry * 0.95                                     # a fall of exactly 5% further counts as WITH the move
+    flat = np.concatenate([np.full(100, 100.0), np.linspace(100, 70, 30), np.full(30, 70.0), np.full(10, down_five), np.full(400, down_five)])
+    highs, lows, closes = series_from_closes(flat)
+    series = normalise(highs, lows, closes, FALL)
+    impulse = find_impulses(series, move_threshold(0.20, FALL), confirm_hours=12)[0]
+    assert pause_hours(series, impulse.confirm_index, band=0.05, window_hours=200)[1] == 1

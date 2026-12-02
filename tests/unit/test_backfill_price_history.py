@@ -32,3 +32,8 @@ def test_a_deribit_error_body_is_refused_and_an_empty_result_gives_no_candles(mo
         history.deribit_page("BTC", 0, HOUR)
     monkeypatch.setattr(history, "get_json", lambda url: {"result": {"ticks": [], "open": [], "high": [], "low": [], "close": [], "volume": []}})
     assert history.deribit_page("BTC", 0, HOUR) == []
+
+
+def test_missing_hours_counts_the_holes_between_first_and_last_candle():
+    rows = [[0], [HOUR], [3 * HOUR], [4 * HOUR]]
+    assert history.missing_hours(rows) == 1 and history.missing_hours(rows[:1]) == 0 and history.missing_hours([[0], [HOUR]]) == 0
