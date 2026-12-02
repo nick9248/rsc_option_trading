@@ -1,0 +1,111 @@
+"""
+Builds the event table of the fade study from the downloaded hourly candles (read only, point in time).
+
+Every event is a sharp move (see core.analytics.research.swing_events) whose extreme was CONFIRMED before the cut-off date of the period studied. The test
+period (from 2024-01-01) is never read here: the study API takes a period and only "train" is accepted until the protocol's one-time test.
+"""
+
+import csv
+import gzip
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence
+
+import numpy as np
+
+from coding.core.analytics.research.swing_events import (
+    FALL, RISE, NormalisedSeries, fade_returns, find_impulses, move_threshold, normalise, pause_hours, retrace)
+
+logger = logging.getLogger(__name__)
+
+CANDLE_FOLDER = Path(__file__).parents[3] / "output" / "history" / "candles"
+TRAIN_END = datetime(2024, 1, 1, tzinfo=timezone.utc)
+"""The protocol's split: events confirmed before this date are TRAIN; later ones are the sealed test period."""
+HORIZONS_HOURS = (168, 336, 672, 1344)
+"""1, 2, 4 and 8 weeks."""
+REGIME_HOURS = 4800
+"""200 days of hourly closes."""
+RETRACE_WINDOW_HOURS = 336
+PAUSE_BANDS = (0.03, 0.05, 0.08)
+WEEK_MILLISECONDS = 7 * 24 * 3_600_000
+
+
+@dataclass(frozen=True)
+class Candles:
+    """Hourly candles of one coin."""
+
+    currency: str
+    time_ms: np.ndarray
+    high: np.ndarray
+    low: np.ndarray
+    close: np.ndarray
+    taker_buy_volume: Optional[np.ndarray]
+    volume: np.ndarray
+
+
+def load_candles(currency: str, source: str = "deribit", folder: Path = CANDLE_FOLDER) -> Candles:
+    """
+    The downloaded candles of one coin and source, with missing hours refused.
+
+    Raises:
+        ValueError: when the series has a gap (a missing hour would silently shift every hour-based measure).
+    """
+    rows = []
+    with gzip.open(folder / f"{source}_{currency}_1h.csv.gz", "rt", encoding="utf-8") as handle:
+        for row in csv.DictReader(handle):
+            rows.append((int(row["time_ms"]), float(row["high"]), float(row["low"]), float(row["close"]), float(row["volume"]),
+                         float(row["taker_buy_volume"]) if row["taker_buy_volume"] else np.nan))
+    data = np.array(rows, dtype=float)
+    if len(data) > 1 and (np.diff(data[:, 0]) != 3_600_000).any():
+        raise ValueError(f"{source} {currency}: the hourly series has gaps")
+    return Candles(currency, data[:, 0], data[:, 1], data[:, 2], data[:, 3], None if np.isnan(data[:, 5]).all() else data[:, 5], data[:, 4])
+
+
+def baseline_fade(series: NormalisedSeries, time_ms: np.ndarray, end_ms: int, horizon: int) -> float:
+    """Mean fade log return from EVERY hour before ``end_ms`` whose horizon ends before it (the average drift against a move: the benchmark)."""
+    usable = np.where(time_ms < end_ms)[0]
+    usable = usable[usable + horizon < len(series.close)]
+    usable = usable[time_ms[usable + horizon] < end_ms]
+    return float(np.mean(series.close[usable] - series.close[usable + horizon]))
+
+
+def build_events(candles: Candles, direction: int, fraction: float, confirm_hours: int, period: str = "train") -> List[Dict]:
+    """
+    The events of one coin, direction, move size and confirmation time, with their outcomes and context.
+
+    Args:
+        period: Only "train" is accepted: the test period must not be read before the protocol's one-time test.
+
+    Raises:
+        ValueError: for any other period.
+    """
+    if period != "train":
+        raise ValueError("only the train period may be studied before the one-time test")
+    end_ms = int(TRAIN_END.timestamp() * 1000)
+    series = normalise(candles.high, candles.low, candles.close, direction)
+    # the analysis sees only train candles: nothing after the cut-off can leak into an event, a confirmation or an outcome
+    cut = int(np.searchsorted(candles.time_ms, end_ms))
+    train = NormalisedSeries(series.high[:cut], series.low[:cut], series.close[:cut], direction)
+    impulses = find_impulses(train, move_threshold(fraction, direction), confirm_hours=confirm_hours)
+    baselines = {horizon: baseline_fade(train, candles.time_ms[:cut], end_ms, horizon) for horizon in HORIZONS_HOURS}
+    events = []
+    for impulse in impulses:
+        confirm = impulse.confirm_index
+        moving_average = np.mean(train.close[max(0, confirm - REGIME_HOURS):confirm + 1]) if confirm >= REGIME_HOURS else np.nan
+        # regime in the ORIGINAL price space: +1 when the move went with the 200-day average (a rise above it, a fall below it)
+        with_trend = None if np.isnan(moving_average) else bool(train.close[confirm] >= moving_average)
+        returns = fade_returns(train, impulse, HORIZONS_HOURS)
+        path = retrace(train, impulse, RETRACE_WINDOW_HOURS, confirm_hours)
+        second_returns = None
+        if path is not None and path.second_confirm_index is not None:
+            second = type(impulse)(direction, impulse.start_index, path.second_extreme_index, path.second_confirm_index, impulse.size)
+            second_returns = fade_returns(train, second, HORIZONS_HOURS)
+        events.append({
+            "currency": candles.currency, "direction": direction, "fraction": fraction, "confirm_hours": confirm_hours,
+            "confirm_ms": int(candles.time_ms[confirm]), "extreme_ms": int(candles.time_ms[impulse.extreme_index]), "size": impulse.size,
+            "cluster": int(candles.time_ms[confirm]) // WEEK_MILLISECONDS, "returns": returns, "baseline": baselines,
+            "above_average": with_trend, "retrace": path, "second_returns": second_returns,
+            "pauses": {band: pause_hours(train, confirm, band, RETRACE_WINDOW_HOURS) for band in PAUSE_BANDS}})
+    return events
