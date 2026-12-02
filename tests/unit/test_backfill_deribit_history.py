@@ -49,3 +49,33 @@ def test_a_month_is_written_whole_or_not_at_all(tmp_path):
     with gzip.open(path, "rt", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
     assert rows[0]["trade_id"] == "a" and rows[0]["iv"] == "60.0" and rows[0]["block_trade_id"] == "" and tuple(rows[0]) == history.COLUMNS
+
+
+def test_a_full_page_inside_one_millisecond_is_refused_instead_of_losing_trades(monkeypatch):
+    monkeypatch.setattr(history, "PAGE_SIZE", 3)
+    monkeypatch.setattr(history, "fetch_page", lambda currency, start, end: {"trades": [trade(str(i), 5000) for i in range(3)], "has_more": True})
+    try:
+        history.download_month("BTC", datetime.fromtimestamp(0, timezone.utc), datetime.fromtimestamp(10, timezone.utc))
+    except RuntimeError as error:
+        assert "one millisecond" in str(error)
+    else:
+        raise AssertionError("the loss was not refused")
+
+
+def test_an_error_answer_stops_at_once_with_the_servers_message(monkeypatch):
+    import io
+    import json
+    monkeypatch.setattr(history.urllib.request, "urlopen", lambda *a, **k: io.BytesIO(json.dumps({"error": {"message": "bad parameter"}}).encode()))
+    try:
+        history.fetch_page("BTC", 0, 1)
+    except RuntimeError as error:
+        assert "bad parameter" in str(error)
+    else:
+        raise AssertionError("an error body was accepted")
+
+
+def test_the_arguments_are_checked(capsys):
+    import pytest
+    for arguments in (["--currency", "BTC", "--from", "2026-11", "--to", "2019-01"], ["--currency", "BTC", "--from", "nope", "--to", "2019-01"]):
+        with pytest.raises(SystemExit):
+            history.main(arguments)

@@ -20,8 +20,9 @@ import json
 import logging
 import sys
 import time
+import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -32,9 +33,11 @@ logger = logging.getLogger(__name__)
 HISTORY_URL = "https://history.deribit.com/api/v2/public/get_last_trades_by_currency_and_time"
 PAGE_SIZE = 1000
 PAUSE_SECONDS = 0.12
+SETTLE_DAYS = 1
+"""A month is fetched only this many days after it ended, so the history server has indexed its last hours."""
 RETRIES = 6
 OUTPUT_FOLDER = Path(__file__).parents[1] / "output" / "history" / "trades"
-COLUMNS = ("trade_id", "timestamp", "instrument_name", "direction", "price", "amount", "contracts", "iv", "mark_price", "index_price", "tick_direction",
+COLUMNS = ("trade_id", "timestamp", "trade_seq", "instrument_name", "direction", "price", "amount", "contracts", "iv", "mark_price", "index_price", "tick_direction",
            "block_trade_id", "block_trade_leg_count", "combo_id", "liquidation")
 
 
@@ -59,19 +62,27 @@ def fetch_page(currency: str, start_ms: int, end_ms: int) -> Dict:
         try:
             request = urllib.request.Request(url, headers={"User-Agent": "research-client"})
             with urllib.request.urlopen(request, timeout=60) as response:
-                return json.load(response)["result"]
-        except Exception as error:
+                body = json.load(response)
+        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ConnectionError) as error:
             logger.warning("request failed (%s), attempt %d of %d", error, attempt, RETRIES)
+            if attempt == RETRIES:
+                raise RuntimeError(f"the history server kept failing for {url}") from error
             time.sleep(2 * attempt)
-    raise RuntimeError(f"the history server kept failing for {url}")
+            continue
+        if "result" not in body:
+            raise RuntimeError(f"the history server answered with an error for {url}: {body.get('error')}")
+        return body["result"]
+    raise RuntimeError("unreachable")
 
 
 def download_month(currency: str, start: datetime, end: datetime) -> List[Dict]:
     """
     Every option trade of the currency with start <= timestamp < end, each once (trades are keyed by trade_id).
 
-    The next page starts at the last timestamp seen (inclusive), so trades sharing a millisecond across a page border are not lost; a page made only of
-    one millisecond moves on by 1 ms (more than a page of trades in one millisecond is not expected).
+    The next page starts at the last timestamp seen (inclusive), so trades sharing a millisecond across a page border are not lost.
+
+    Raises:
+        RuntimeError: when a FULL page lies in one single millisecond: the API cannot page inside a millisecond, so trades would be lost silently.
     """
     trades: Dict[str, Dict] = {}
     cursor, end_ms = int(start.timestamp() * 1000), int(end.timestamp() * 1000) - 1
@@ -83,7 +94,12 @@ def download_month(currency: str, start: datetime, end: datetime) -> List[Dict]:
         if not page or not result.get("has_more"):
             break
         last = page[-1]["timestamp"]
-        cursor = cursor + 1 if all(trade["timestamp"] == cursor for trade in page) else last
+        if len(page) >= PAGE_SIZE and all(trade["timestamp"] == page[0]["timestamp"] for trade in page):
+            raise RuntimeError(f"a full page of {PAGE_SIZE} trades lies in one millisecond ({page[0]['timestamp']}): trades would be lost")
+        if all(trade["timestamp"] == cursor for trade in page):          # fewer than a page, all at the cursor: they are all of that millisecond
+            cursor += 1
+        else:
+            cursor = last
         time.sleep(PAUSE_SECONDS)
     return sorted(trades.values(), key=lambda trade: (trade["timestamp"], trade.get("trade_seq") or 0, str(trade["trade_id"])))     # early ids are not all numbers
 
@@ -107,11 +123,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--from", dest="first", required=True, help="first month, YYYY-MM")
     parser.add_argument("--to", dest="last", required=True, help="last month, YYYY-MM (must be complete)")
     arguments = parser.parse_args(argv)
+    try:
+        first, last = month_start(arguments.first), month_start(arguments.last)
+    except ValueError:
+        parser.error("--from and --to must be months written YYYY-MM")
+    if first > last:
+        parser.error("--from must not be after --to")
     init_logging(task_name="backfill_deribit_history", log_to_file=False)
     now = datetime.now(timezone.utc)
-    for start, end in months_between(month_start(arguments.first), month_start(arguments.last)):
-        if end > now:
-            logger.info("%s: not complete yet, skipped", start.strftime("%Y-%m"))
+    for start, end in months_between(first, last):
+        if end + timedelta(days=SETTLE_DAYS) > now:
+            logger.info("%s: not finished and settled yet, skipped", start.strftime("%Y-%m"))
             continue
         path = OUTPUT_FOLDER / arguments.currency / f"{start.strftime('%Y-%m')}.csv.gz"
         if path.exists():
@@ -119,6 +141,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         began = time.time()
         trades = download_month(arguments.currency, start, end)
         write_month(path, trades)
+        if not trades:
+            logger.warning("%s %s: the server returned NO trades (normal only before options existed); the file is written, check it", arguments.currency, start.strftime("%Y-%m"))
         logger.info("%s %s: %s trades, %.0f s", arguments.currency, start.strftime("%Y-%m"), f"{len(trades):,}", time.time() - began)
     return 0
 
