@@ -94,7 +94,8 @@ def find_impulses(series: NormalisedSeries, threshold: float, window_hours: int 
         if not crossed_now or crossed_before:                # only a FRESH crossing starts an episode (after a gap the move may already be old)
             index += 1
             continue
-        followed = follow_extreme(series.high, index, confirm_hours)
+        peak = index - window_hours + int(np.argmax(series.high[index - window_hours:index + 1]))          # a wick high before the crossing bar counts
+        followed = follow_extreme(series.high, peak, confirm_hours)
         if followed is None:
             break
         extreme, confirm = followed

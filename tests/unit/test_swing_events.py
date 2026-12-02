@@ -120,3 +120,14 @@ def test_after_the_gap_an_old_move_is_not_a_new_episode_but_a_fresh_crossing_is(
     assert len(find_impulses(normalise(highs, lows, closes, RISE), move_threshold(0.15, RISE), confirm_hours=12)) == 2
     highs, lows, closes = series_from_closes(np.concatenate([np.full(100, 100.0), first, np.full(1200, 130.0)]))
     assert len(find_impulses(normalise(highs, lows, closes, RISE), move_threshold(0.15, RISE), confirm_hours=12)) == 1          # the old move is not counted again
+
+
+def test_a_wick_high_before_the_closing_crossing_is_the_extreme():
+    closes = np.concatenate([np.full(100, 100.0), np.linspace(100, 116, 20), np.full(400, 116.0)])
+    highs, lows, closes = series_from_closes(closes)
+    highs = highs.copy()
+    highs[112] = 140.0                                                       # a wick far above every close, made before the close crosses 15%
+    series = normalise(highs, lows, closes, RISE)
+    impulse = find_impulses(series, move_threshold(0.15, RISE), confirm_hours=24)[0]
+    assert impulse.extreme_index == 112
+    assert impulse.size == pytest.approx(math.log(1.40))

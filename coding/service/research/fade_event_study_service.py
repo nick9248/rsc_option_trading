@@ -12,12 +12,12 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence
+from typing import Dict, List, Optional
 
 import numpy as np
 
 from coding.core.analytics.research.swing_events import (
-    FALL, RISE, NormalisedSeries, fade_returns, find_impulses, move_threshold, normalise, pause_hours, retrace)
+    NormalisedSeries, fade_returns, find_impulses, move_threshold, normalise, pause_hours, retrace)
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,8 @@ def load_candles(currency: str, source: str = "deribit", folder: Path = CANDLE_F
         for row in csv.DictReader(handle):
             rows.append((int(row["time_ms"]), float(row["high"]), float(row["low"]), float(row["close"]), float(row["volume"]),
                          float(row["taker_buy_volume"]) if row["taker_buy_volume"] else np.nan))
+    if not rows:
+        raise ValueError(f"{source} {currency}: the candle file has no rows (run scripts.backfill_price_history)")
     data = np.array(rows, dtype=float)
     if len(data) > 1 and (np.diff(data[:, 0]) != 3_600_000).any():
         raise ValueError(f"{source} {currency}: the hourly series has gaps")

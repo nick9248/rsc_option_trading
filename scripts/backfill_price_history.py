@@ -1,5 +1,5 @@
 r"""
-Download hourly price candles: Deribit perpetuals from the history server (2019 onward) and Binance USDT perpetuals (taker buy volume, 2020 onward).
+Download hourly price candles: Deribit perpetuals from the history server (2019 onward) and Binance USDT perpetuals (taker buy volume, 2019-09 onward).
 
 Usage (from repo root):
     .venv\Scripts\python -m scripts.backfill_price_history

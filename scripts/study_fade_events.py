@@ -54,7 +54,7 @@ def quantiles(values: Sequence[float]) -> str:
     """10, 25, 50, 75 and 90th percentiles as text."""
     if len(values) < 5:
         return f"n={len(values)} (too few)"
-    return " / ".join(f"{np.percentile(values, q):.2f}" for q in (10, 25, 50, 75, 90)) + f"  (n={len(values)})"
+    return " / ".join(f"{np.percentile(values, level):.2f}" for level in (10, 25, 50, 75, 90)) + f"  (n={len(values)})"
 
 
 def main() -> int:
@@ -86,7 +86,7 @@ def main() -> int:
             for confirm in CONFIRM_HOURS:
                 events = [e for (_, item_direction, item_fraction, item_confirm), items in store.items()
                           if item_fraction == fraction and item_confirm == confirm and (direction is None or item_direction == direction) for e in items]
-                cells = " | ".join(summary_cell(events, h) for h in HORIZONS_HOURS)
+                cells = " | ".join(summary_cell(events, horizon) for horizon in HORIZONS_HOURS)
                 log(f"    >={fraction:.0%} K={confirm:>2}h: {cells}")
     log()
     log(f"C. Regime at confirmation (move >= {DEFAULT_FRACTION:.0%}, K={DEFAULT_CONFIRM} h): is the price above its 200-day average?")
@@ -94,23 +94,24 @@ def main() -> int:
             if item_fraction == DEFAULT_FRACTION and item_confirm == DEFAULT_CONFIRM for event in items]
     for direction, name in ((RISE, "rise"), (FALL, "fall")):
         for flag, label in ((True, "price above its 200-day average"), (False, "price below its 200-day average")):
-            events = [e for e in base if e["direction"] == direction and e["price_above_average"] is flag]
-            log(f"  {name}, {label}: " + " | ".join(summary_cell(events, h) for h in HORIZONS_HOURS))
+            events = [event for event in base if event["direction"] == direction and event["price_above_average"] is flag]
+            log(f"  {name}, {label}: " + " | ".join(summary_cell(events, horizon) for horizon in HORIZONS_HOURS))
     log()
     log(f"D. Legs and retrace (move >= {DEFAULT_FRACTION:.0%}, K={DEFAULT_CONFIRM} h, window 14 days after the extreme)")
-    with_path = [e for e in base if e["retrace"] is not None]
+    with_path = [event for event in base if event["retrace"] is not None]
     log(f"  events with a full 14-day window: {len(with_path)}")
-    log("  deepest pullback as a share of the impulse, percentiles 10/25/50/75/90: " + quantiles([e["retrace"].max_depth for e in with_path]))
-    second = [e for e in with_path if e["retrace"].second_leg_hours is not None]
+    log("  deepest pullback as a share of the impulse, percentiles 10/25/50/75/90: " + quantiles([event["retrace"].max_depth for event in with_path]))
+    second = [event for event in with_path if event["retrace"].second_leg_hours is not None]
     log(f"  second leg (a new extreme within 14 days): {len(second)} of {len(with_path)} = {100 * len(second) / max(len(with_path), 1):.0f}%")
-    log("  hours to the second leg, percentiles: " + quantiles([e["retrace"].second_leg_hours for e in second]))
-    log("  pullback depth BEFORE the second leg, percentiles: " + quantiles([e["retrace"].depth_before_second_leg for e in second]))
-    confirmed = [e for e in second if e["second_returns"] is not None]
-    log(f"  entering at the confirmation of the FIRST extreme (all events):      " + " | ".join(summary_cell(with_path, h) for h in HORIZONS_HOURS))
-    log("  NOTE: the second-extreme rows hold only events that LATER made a second leg: a condition known in hindsight, not a rule that could be followed live.")
-    log(f"  entering at the confirmation of the SECOND extreme ({len(confirmed)} events): " + " | ".join(summary_cell(confirmed, h, "second_returns") for h in HORIZONS_HOURS))
+    log("  hours to the second leg, percentiles: " + quantiles([event["retrace"].second_leg_hours for event in second]))
+    log("  pullback depth BEFORE the second leg, percentiles: " + quantiles([event["retrace"].depth_before_second_leg for event in second]))
+    confirmed = [event for event in second if event["second_returns"] is not None]
+    log("  entering at the confirmation of the FIRST extreme (all events):      " + " | ".join(summary_cell(with_path, horizon) for horizon in HORIZONS_HOURS))
+    log("  HINDSIGHT WARNING: the rows below hold only events that LATER made a second leg, and the pullback groups use tertile edges of the whole train sample.")
+    log("  A star there is NOT a tradable rule: live you cannot know that a second leg will come. Use them to read the shape, never to freeze a range.")
+    log(f"  entering at the confirmation of the SECOND extreme ({len(confirmed)} events): " + " | ".join(summary_cell(confirmed, horizon, "second_returns") for horizon in HORIZONS_HOURS))
     if len(confirmed) >= 9:
-        depths = np.array([e["retrace"].depth_before_second_leg for e in confirmed])
+        depths = np.array([event["retrace"].depth_before_second_leg for event in confirmed])
         edges = np.percentile(depths, [33.3, 66.7])
         for label, mask in (("shallow", depths <= edges[0]), ("middle", (depths > edges[0]) & (depths <= edges[1])), ("deep", depths > edges[1])):
             group = [event for event, keep in zip(confirmed, mask) if keep]
@@ -119,15 +120,15 @@ def main() -> int:
                 continue
             lowest = min(event["retrace"].depth_before_second_leg for event in group)
             highest = max(event["retrace"].depth_before_second_leg for event in group)
-            log(f"    second-leg entry, {label} pullback ({lowest:.2f} to {highest:.2f}): " + " | ".join(summary_cell(group, h, "second_returns") for h in HORIZONS_HOURS))
+            log(f"    second-leg entry, {label} pullback ({lowest:.2f} to {highest:.2f}): " + " | ".join(summary_cell(group, horizon, "second_returns") for horizon in HORIZONS_HOURS))
     log()
     log(f"E. Pause: hours the close stays within a band of its confirmation close, and how it leaves (move >= {DEFAULT_FRACTION:.0%}, K={DEFAULT_CONFIRM} h)")
     for band in (0.03, 0.05, 0.08):
-        rows = [e["pauses"][band] for e in base if e["pauses"][band] is not None]
-        hours = [r[0] for r in rows if r[1] != 0]
-        reversed_share = sum(1 for r in rows if r[1] == -1) / max(len(rows), 1)
-        continued_share = sum(1 for r in rows if r[1] == 1) / max(len(rows), 1)
-        never = sum(1 for r in rows if r[1] == 0) / max(len(rows), 1)
+        rows = [event["pauses"][band] for event in base if event["pauses"][band] is not None]
+        hours = [row[0] for row in rows if row[1] != 0]
+        reversed_share = sum(1 for row in rows if row[1] == -1) / max(len(rows), 1)
+        continued_share = sum(1 for row in rows if row[1] == 1) / max(len(rows), 1)
+        never = sum(1 for row in rows if row[1] == 0) / max(len(rows), 1)
         log(f"  band +-{band:.0%}: left toward the fade {reversed_share:.0%}, continued with the move {continued_share:.0%}, stayed 14 days {never:.0%} "
             f"(n={len(rows)}); hours until it left, percentiles: {quantiles(hours)}")
     return 0
