@@ -82,3 +82,10 @@ def test_day_block_interval_excludes_zero_for_a_real_difference_and_includes_it_
     flat = generator.normal(0, 0.1, (200, 1))
     effect, low, high = day_block_interval(inside, flat, present, 0, days, draws=300)
     assert low < 0 < high
+
+
+def test_triples_are_distinct_sets_whatever_the_order_of_their_states():
+    states, items, growth, present, coins = make_world(entries=400, states=12, planted=3, seed=2)
+    result = run_pipeline(states, items, growth, present, collect=True)
+    triples = [rule.states for rule in result.rules if rule.stage == "triple"]
+    assert all(list(rule) == sorted(rule) for rule in triples) and len(triples) == len(set(triples))

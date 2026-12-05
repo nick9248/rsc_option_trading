@@ -5,7 +5,8 @@ Usage (from repo root, after scripts.build_short_history_tables):
     .venv\Scripts\python -m scripts.search_short_history            # train period: search, chance test, frozen list
     .venv\Scripts\python -m scripts.search_short_history --held-out # judge the frozen list ONCE on the held-out period
 
-Train: entries to 2026-07-31. Embargo: 2026-08-01 to 2026-08-14 (the longest fixed hold). Held-out: entries from 2026-08-15. The held-out run refuses to run twice.
+Train: entries to 2026-07-31, with every outcome whose exit lies on or after 2026-08-15 removed (purged), so no training outcome uses held-out prices. Held-out:
+entries from 2026-08-15. The held-out run refuses to run twice, and the frozen list cannot be rewritten after it.
 """
 
 import argparse
@@ -22,7 +23,7 @@ import pandas as pd
 from coding.core.analytics.research.combination_search import (
     GRID, chance_test, day_block_interval, growth_matrix, run_pipeline)
 from coding.core.logging.logging_setup import init_logging
-from coding.service.research.short_history_tables import DELTAS, EXPIRY_DAYS, HOLD_DAYS
+from coding.service.research.short_history_tables import DELTAS, EXPIRY_DAYS, HOLD_DAYS, purge_overlap
 
 logger = logging.getLogger(__name__)
 FOLDER = Path(__file__).parents[1] / "output" / "research" / "short_history"
@@ -62,6 +63,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     options = parser.parse_args(arguments)
     init_logging(task_name="search_short_history", log_to_file=False)
     returns, entries, state_frame = load()
+    expiry_ms = np.load(FOLDER / "tables.npz", allow_pickle=True)["expiry_ms"]
     names = list(state_frame.columns)
     states = state_frame.to_numpy(dtype=bool)
     item_of_state = pd.factorize(pd.Series([name.split("|")[0] for name in names]))[0]
@@ -75,6 +77,9 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
     if options.held_out:
         return judge_held_out(returns, states, names, moment, day_index, coin_codes, log)
     train = (moment < TRAIN_END).to_numpy()
+    purged = purge_overlap(returns[train], expiry_ms[train], entries.entry_ms.to_numpy()[train], int(HELD_OUT_START.timestamp() * 1000))
+    log(f"Purged {int(np.isnan(purged).sum() - np.isnan(returns[train]).sum()):,} training outcomes whose exit reaches the held-out period.")
+    returns = np.concatenate([purged, returns[~train]])[np.argsort(np.concatenate([np.where(train)[0], np.where(~train)[0]]))]
     growth, present = growth_matrix(returns[train])
     log(f"TRAIN: {train.sum()} entries ({int(train.sum() / 2)} days x 2 coins), {states.shape[1]} states, {growth.shape[1]} cells, "
         f"{100 * present.mean():.0f}% of cell values present. Held-out entries ({int((moment >= HELD_OUT_START).sum())}) are not read.")
@@ -121,6 +126,8 @@ def main(arguments: Optional[Sequence[str]] = None) -> int:
             if passes and checks:
                 finalists.append({"stage": stage, "states": [names[index] for index in rule.states], "cell": int(rule.cell), "train_effect": rule.effect})
     FOLDER.mkdir(parents=True, exist_ok=True)
+    if GUARD.exists():
+        raise SystemExit("the held-out period was already judged: the frozen list is not rewritten")
     FROZEN.write_text(json.dumps({"written": datetime.now(timezone.utc).isoformat(), "finalists": finalists}, indent=1), encoding="utf-8")
     log("")
     log(f"FROZEN FINAL LIST: {len(finalists)} rule(s) passed the chance test AND the protocol bar on train; written to {FROZEN}." +

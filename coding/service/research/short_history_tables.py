@@ -54,7 +54,7 @@ def read_candles(source: str, currency: str) -> pd.DataFrame:
 
 
 class ChainReader:
-    """Reads the full option chain of one hour (the last snapshot of each instrument in that hour), cached."""
+    """Reads the full option chain of one hour (the FIRST snapshot of each instrument in that hour, so it is as close to the hour start as stored), cached."""
 
     def __init__(self, repository: DatabaseRepository):
         self.repository = repository
@@ -70,7 +70,7 @@ class ChainReader:
                 cursor = connection.cursor()
                 cursor.execute("""select distinct on (instrument_name) instrument_name, expiration, strike, option_type, bid_price, ask_price, mark_price,
                                   underlying_price, open_interest from snapshots where currency=%s and captured_at>=%s and captured_at<%s
-                                  order by instrument_name, captured_at desc""", (currency, start, start + timedelta(hours=1)))
+                                  order by instrument_name, captured_at asc""", (currency, start, start + timedelta(hours=1)))
                 rows = cursor.fetchall()
             finally:
                 self.repository._return_connection(connection)
@@ -86,8 +86,9 @@ class ChainReader:
         return self.cache[key]
 
 
-def build_outcomes(reader: ChainReader, currency: str, entry_ms: int, index_at: pd.Series, last_ms: int) -> tuple:
-    """Net return and expiry of every cell for one entry; also the chain-based items at entry."""
+def build_outcomes(reader: ChainReader, currency: str, entry_ms: int, index_at: pd.Series, last_ms: int, counts: Optional[Dict[str, int]] = None) -> tuple:
+    """Net return and expiry of every cell for one entry; also the chain-based items at entry. ``counts`` collects how many exits had no contract or no bid."""
+    counts = counts if counts is not None else {"missing_contract": 0, "no_bid": 0}
     shape = (2, len(DELTAS), len(EXPIRY_DAYS))
     returns = np.full(shape + (len(HOLD_DAYS),), np.nan)
     expiries = np.full(shape, np.nan)
@@ -120,9 +121,14 @@ def build_outcomes(reader: ChainReader, currency: str, entry_ms: int, index_at: 
                         if later is None:
                             continue
                         match = later[later.name == row["name"]]
-                        if match.empty or np.isnan(match.bid.iloc[0]):
+                        if match.empty:
+                            counts["missing_contract"] += 1                         # not listed in that hour's snapshot: unknown, not a loss
                             continue
-                        returns[type_index, delta_index, expiry_index, hold_index] = net_return(row.ask, float(match.bid.iloc[0]), False)
+                        bid = match.bid.iloc[0]
+                        if np.isnan(bid):
+                            counts["no_bid"] += 1                                   # still listed but nobody bids: it sells for nothing
+                            bid = 0.0
+                        returns[type_index, delta_index, expiry_index, hold_index] = net_return(row.ask, float(bid), False)
     return returns, expiries, chain_items(chain)
 
 
@@ -167,13 +173,14 @@ def load_external_items(repository: DatabaseRepository, currency: str, entry_ms:
         repository._return_connection(connection)
     dvol["time_ms"] = [int(moment.timestamp() * 1000) for moment in dvol.time]
     dvol = dvol[["time_ms", "dvol"]].astype({"dvol": "float64"})
+    dvol["time_ms"] += HOUR_MILLISECONDS          # the bucket is not known to be closed at its stamp: use a value only one hour after it
     targets = pd.DataFrame({"time_ms": np.asarray(entry_ms, dtype="int64")})
     frame = pd.DataFrame(index=entry_ms)
-    for name, source, column in (("funding_rate", funding, "funding"), ("dvol_level", dvol, "dvol")):
-        merged = pd.merge_asof(targets, source, on="time_ms")[column]
+    for name, source, column, tolerance in (("funding_rate", funding, "funding", DAY_MILLISECONDS), ("dvol_level", dvol, "dvol", 2 * HOUR_MILLISECONDS)):
+        merged = pd.merge_asof(targets, source, on="time_ms", tolerance=tolerance)[column]
         frame[name] = merged.to_numpy()
         for label, days in (("change_1d", 1), ("change_7d", 7)):
-            earlier = pd.merge_asof(pd.DataFrame({"time_ms": targets.time_ms - days * DAY_MILLISECONDS}), source, on="time_ms")[column]
+            earlier = pd.merge_asof(pd.DataFrame({"time_ms": targets.time_ms - days * DAY_MILLISECONDS}), source, on="time_ms", tolerance=tolerance)[column]
             if name == "dvol_level" or label == "change_7d":
                 frame[f"{name.split('_')[0]}_{label}"] = merged.to_numpy() - earlier.to_numpy()
     return frame
@@ -193,6 +200,7 @@ def build_tables(last_entry: Optional[datetime] = None) -> SearchTables:
     entry_times = pd.date_range(FIRST_ENTRY, last_entry, freq="1D")
     entry_ms = [int(moment.timestamp() * 1000) for moment in entry_times]
     last_ms = candle_end - HOUR_MILLISECONDS
+    counts = {"missing_contract": 0, "no_bid": 0}
     entry_rows, return_blocks, expiry_blocks, state_blocks = [], [], [], []
     for currency in CURRENCIES:
         other = candles["ETH" if currency == "BTC" else "BTC"].close
@@ -202,7 +210,7 @@ def build_tables(last_entry: Optional[datetime] = None) -> SearchTables:
         items["implied_minus_realised"] = items.dvol_level - 100.0 * items.realised_volatility_30d
         chain_rows = {}
         for moment in entry_ms:
-            returns, expiries, from_chain = build_outcomes(reader, currency, moment, candles[currency].close, last_ms)
+            returns, expiries, from_chain = build_outcomes(reader, currency, moment, candles[currency].close, last_ms, counts)
             entry_rows.append((currency, moment)), return_blocks.append(returns), expiry_blocks.append(expiries)
             chain_rows[moment] = from_chain
             reader.cache = {key: value for key, value in reader.cache.items() if key[1] >= moment}      # keep memory bounded
@@ -212,4 +220,17 @@ def build_tables(last_entry: Optional[datetime] = None) -> SearchTables:
         states = tercile_states(full)
         state_blocks.append(states.loc[entry_ms])
         logger.info("%s: %d entries done", currency, len(entry_ms))
+    logger.info("exits where the contract was missing from the later snapshot (left unknown): %d; exits with no bid (counted as a sale for nothing): %d", counts["missing_contract"], counts["no_bid"])
     return SearchTables(pd.DataFrame(entry_rows, columns=["currency", "entry_ms"]), np.stack(return_blocks), np.stack(expiry_blocks), pd.concat(state_blocks).reset_index(drop=True))
+
+
+def purge_overlap(returns: np.ndarray, expiry_ms: np.ndarray, entry_ms: np.ndarray, boundary_ms: int) -> np.ndarray:
+    """
+    Copy of ``returns`` (entries, type, delta, expiry, hold) with every cell set to NaN whose exit lies at or after ``boundary_ms``: a training outcome must not
+    depend on prices of the held-out period. Exit = entry + hold, or the contract's expiry when that comes first or the hold is to expiry.
+    """
+    purged = returns.copy()
+    for hold_index, hold in enumerate(HOLD_DAYS):
+        exit_ms = expiry_ms if hold is None else np.minimum(expiry_ms, (entry_ms + hold * DAY_MILLISECONDS)[:, None, None, None])
+        purged[..., hold_index][~(exit_ms < boundary_ms)] = np.nan
+    return purged

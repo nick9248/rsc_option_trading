@@ -156,14 +156,15 @@ def run_pipeline(states: np.ndarray, item_of_state: np.ndarray, growth: np.ndarr
     if collect:
         keep_best("pair", pairs, pair_score, pair_cell, pair_entries, pair_mean)
     base = np.argsort(-pair_raw)[:TRIPLE_BASE_PAIRS]
-    triples = []
+    distinct = set()
     for index in base:
         if not np.isfinite(pair_raw[index]):
             continue
         a, b = pairs[index]
         for c in screened:
-            if c > b and item_of_state[c] not in (item_of_state[a], item_of_state[b]):
-                triples.append((a, b, c))
+            if item_of_state[c] not in (item_of_state[a], item_of_state[b]):
+                distinct.add(tuple(sorted((int(a), int(b), int(c)))))        # one entry per set of three, whatever the order
+    triples = sorted(distinct)
     if triples:
         triple_selection = np.stack([selection[:, a] * selection[:, b] * selection[:, c] for a, b, c in triples], axis=1)
         triple_score, triple_cell, _, triple_entries, triple_mean = evaluate(triple_selection, growth, present)
@@ -219,7 +220,6 @@ def day_block_interval(inside: np.ndarray, growth: np.ndarray, present: np.ndarr
     members = {day: np.where(day_index == day)[0] for day in days}
     results = []
     for _ in range(draws):
-        rows = np.zeros(len(inside), dtype=bool)
         weights = np.zeros(len(inside))
         for day in generator.choice(days, len(days)):
             weights[members[day]] += 1
