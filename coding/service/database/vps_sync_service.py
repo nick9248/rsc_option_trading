@@ -380,6 +380,9 @@ class VpsSyncService:
                 total_rows += count
             if count < 0:
                 errors.append(table["name"])
+            if vps_connection.closed in (1, 2):  # psycopg2: 0 open, 1 closed, 2 broken
+                errors.append("VPS connection lost; remaining tables not tried")
+                return VpsSyncResult(success=False, total_rows=total_rows, errors=errors)
 
         _pull_health_json()
 
