@@ -97,3 +97,33 @@ def test_a_chain_with_nothing_to_price_gives_none_not_zero():
 
     assert (result.total_net_gex, result.total_net_dex, result.call_resistance_strike,
             result.put_support_strike, result.hvl_level) == (None, None, None, None, None)
+
+
+def test_an_option_at_intrinsic_value_counts_with_its_intrinsic_delta():
+    deep_call = _row(50_000.0, "C", 40.0, mark_iv=None, mark_price=(INDEX - 50_000.0) / INDEX)
+    deep_put = _row(150_000.0, "P", 15.0, mark_iv=None, mark_price=(150_000.0 - INDEX) / INDEX)
+    without = exposure_from_chain([_row(*leg) for leg in BOOK], INDEX, CAPTURED_AT)
+
+    result = exposure_from_chain([_row(*leg) for leg in BOOK] + [deep_call, deep_put], INDEX, CAPTURED_AT)
+
+    assert result.total_net_dex is not None and without.total_net_dex is not None
+    assert result.total_net_dex == pytest.approx(without.total_net_dex + 40.0 - 15.0)
+    assert result.total_net_gex == pytest.approx(without.total_net_gex)
+    assert result.open_interest_without_greeks == 0
+
+
+def test_an_option_without_a_price_stays_unpriced_even_when_nothing_else_can_be():
+    result = exposure_from_chain([_row(105_000.0, "C", 500.0, mark_iv=None)], INDEX, CAPTURED_AT)
+
+    assert result.total_net_dex is None
+    assert result.open_interest_without_greeks == 500.0
+
+
+def test_too_much_unpriced_open_interest_means_not_computed():
+    rows = [_row(*leg) for leg in BOOK] + [_row(110_000.0, "C", 20.0, mark_iv=None)]  # 20 of 850 contracts, above 1%
+
+    result = exposure_from_chain(rows, INDEX, CAPTURED_AT)
+
+    assert (result.total_net_gex, result.total_net_dex, result.call_resistance_strike,
+            result.put_support_strike, result.hvl_level) == (None, None, None, None, None)
+    assert result.open_interest_without_greeks == 20.0

@@ -2642,12 +2642,12 @@ class DatabaseRepository:
             SELECT snapshot_hour, expiration FROM onchain_analysis_snapshots
             WHERE currency = %s AND snapshot_hour < %s
         """
-        params: List[Any] = [currency, before.astimezone(timezone.utc).replace(tzinfo=None)]
+        parameters: List[Any] = [currency, before.astimezone(timezone.utc).replace(tzinfo=None)]
         if start is not None:
             query += " AND snapshot_hour >= %s"
-            params.append(start.astimezone(timezone.utc).replace(tzinfo=None))
+            parameters.append(start.astimezone(timezone.utc).replace(tzinfo=None))
         with self._db_cursor() as cursor:
-            cursor.execute(query + " ORDER BY snapshot_hour, expiration", params)
+            cursor.execute(query + " ORDER BY snapshot_hour, expiration", parameters)
             rows = cursor.fetchall()
         return [(hour.replace(tzinfo=timezone.utc), expiration) for hour, expiration in rows]
 
