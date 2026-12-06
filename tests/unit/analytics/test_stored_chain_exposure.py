@@ -56,7 +56,7 @@ def test_levels_and_totals_follow_the_full_chain():
     assert result.call_resistance_strike == 105_000.0
     assert result.put_support_strike == 95_000.0
     assert result.total_net_gex == pytest.approx(_expected_gex(95_000.0) + _expected_gex(105_000.0), rel=1e-6)
-    assert result.total_net_dex == pytest.approx(sum(_delta(INDEX, k, t) * size for k, t, size in BOOK), rel=1e-6)
+    assert result.total_net_dex == pytest.approx(sum(_delta(INDEX, strike, option_type) * size for strike, option_type, size in BOOK), rel=1e-6)
     assert result.open_interest_without_greeks == 0
 
 
@@ -66,7 +66,7 @@ def test_gamma_is_priced_at_the_index_and_delta_at_the_forward():
     result = exposure_from_chain([_row(*leg, forward=forward) for leg in BOOK], INDEX, CAPTURED_AT)
 
     assert result.total_net_gex == pytest.approx(_expected_gex(95_000.0) + _expected_gex(105_000.0), rel=1e-6)
-    assert result.total_net_dex == pytest.approx(sum(_delta(forward, k, t) * size for k, t, size in BOOK), rel=1e-6)
+    assert result.total_net_dex == pytest.approx(sum(_delta(forward, strike, option_type) * size for strike, option_type, size in BOOK), rel=1e-6)
 
 
 def test_a_missing_mark_iv_is_rebuilt_from_the_mark_price():
@@ -127,3 +127,10 @@ def test_too_much_unpriced_open_interest_means_not_computed():
     assert (result.total_net_gex, result.total_net_dex, result.call_resistance_strike,
             result.put_support_strike, result.hvl_level) == (None, None, None, None, None)
     assert result.open_interest_without_greeks == 20.0
+
+
+def test_an_expiry_without_open_interest_has_zero_exposure_and_no_walls():
+    result = exposure_from_chain([_row(strike, option_type, 0.0) for strike, option_type, _ in BOOK], INDEX, CAPTURED_AT)
+
+    assert (result.total_net_gex, result.total_net_dex) == (0.0, 0.0)
+    assert (result.call_resistance_strike, result.put_support_strike) == (None, None)

@@ -19,7 +19,7 @@ from coding.core.analytics.menthorq_replication_calculator import (
 )
 
 INTRINSIC_TOLERANCE = 0.0001
-"""A mark price (in the underlying) within one price step of the intrinsic value has no time value left."""
+"""A mark price (in the underlying) no more than one price step above the intrinsic value has no time value left."""
 
 MAXIMUM_UNPRICED_SHARE = 0.01
 """Above this share of an expiry's open interest without Greeks, its sums and levels are not computed."""
@@ -60,8 +60,8 @@ def exposure_from_chain(chain_rows: Sequence[Dict[str, Any]], index_price: float
             if delta is not None:
                 instrument["delta"], instrument["gamma"] = delta, 0.0
 
-    if not any(item["gamma"] is not None and item["open_interest"] for item in instruments):
-        return StoredExposure(open_interest_without_greeks=sum(item["open_interest"] or 0.0 for item in instruments))
+    if all(item["open_interest"] is None for item in instruments):
+        return StoredExposure()
     result = GexDexCalculator(instruments, index_price, as_of=captured_at).calculate()
     total_open_interest = sum(item["open_interest"] or 0.0 for item in instruments)
     if result.oi_missing_gamma > MAXIMUM_UNPRICED_SHARE * total_open_interest:
@@ -80,7 +80,8 @@ def exposure_from_chain(chain_rows: Sequence[Dict[str, Any]], index_price: float
 def _intrinsic_delta(row: Dict[str, Any], captured_at: datetime) -> Optional[float]:
     """
     Delta of an option whose mark price holds no time value, so that no volatility reproduces it: +1 (call) or -1 (put) in the
-    money, 0 out of the money. Its gamma is 0. None when the price is missing, above intrinsic, or the option has settled.
+    money, 0 out of the money. Its gamma is 0. A price below intrinsic counts the same way (stored marks of deep in-the-money
+    long-dated puts sit there). None when the price is missing, has time value, or the option has settled.
     """
     mark_price, forward, strike = row.get("mark_price"), row.get("underlying_price"), row.get("strike")
     settlement = parse_expiry_settlement(row["expiration"])

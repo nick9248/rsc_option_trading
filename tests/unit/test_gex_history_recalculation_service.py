@@ -10,11 +10,11 @@ import pytest
 
 from coding.core.database.config import ConnectionPool, DatabaseConfig
 from coding.core.database.repository import DatabaseRepository
-from coding.service.on_chain.gex_history_recalculation_service import GexHistoryRecalculationService
+from coding.service.on_chain.gex_history_recalculation_service import FIRST_CORRECT_HOUR, GexHistoryRecalculationService
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 HOUR = datetime(2026, 3, 17, 8, 0, tzinfo=timezone.utc)
-CUTOFF = datetime(2026, 7, 14, tzinfo=timezone.utc)
+CUTOFF = FIRST_CORRECT_HOUR
 
 
 @pytest.fixture
@@ -127,3 +127,8 @@ def test_rows_from_the_cutoff_on_are_left_alone(repository):
 
     assert summary.rows == 0
     assert _stored(repository) == before
+
+
+def test_an_end_that_would_reach_correct_rows_is_refused(repository):
+    with pytest.raises(ValueError):
+        GexHistoryRecalculationService(repository).recalculate("BTC", datetime(2026, 12, 1, tzinfo=timezone.utc), apply=True)

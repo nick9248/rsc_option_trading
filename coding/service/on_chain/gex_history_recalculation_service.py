@@ -6,7 +6,7 @@ the instruments traded in that hour, so their walls, HVL and totals are mostly w
 """
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from statistics import median
 from typing import Dict, List, Optional
 
@@ -15,6 +15,9 @@ from coding.core.analytics.menthorq_replication_calculator import parse_expiry_s
 from coding.core.database.repository import DatabaseRepository
 
 logger = logging.getLogger(__name__)
+
+FIRST_CORRECT_HOUR = datetime(2026, 7, 13, 17, 0, tzinfo=timezone.utc)
+"""From this hour on the collector computed the rows from the full chain: they must not be overwritten."""
 
 MAXIMUM_INDEX_PRICE_AGE = timedelta(minutes=15)
 """Oldest stored trade whose index price still counts as the index of the capture."""
@@ -30,6 +33,7 @@ class RecalculationSummary:
     """Rows set to None: no capture in their hour, or nothing in it can be priced."""
     hours_with_index_from_forward: int = 0
     open_interest_without_greeks: float = 0.0
+    """Counted over the rows whose chain was read; a row without any capture adds nothing here, only to `not_computed`."""
 
 
 class GexHistoryRecalculationService:
@@ -48,7 +52,12 @@ class GexHistoryRecalculationService:
             before: Timezone-aware UTC end, exclusive.
             start: Timezone-aware UTC start (default: the first row).
             apply: Write the values; False only counts.
+
+        Raises:
+            ValueError: if ``before`` is later than ``FIRST_CORRECT_HOUR``.
         """
+        if before > FIRST_CORRECT_HOUR:
+            raise ValueError(f"rows from {FIRST_CORRECT_HOUR:%Y-%m-%d %H:%M} UTC on are correct already")
         rows_by_hour: Dict[datetime, List[str]] = {}
         for snapshot_hour, expiration in self.repository.get_onchain_exposure_rows(currency, before, start):
             rows_by_hour.setdefault(snapshot_hour, []).append(expiration)

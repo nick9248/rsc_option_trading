@@ -10,20 +10,16 @@ Usage:
 """
 import argparse
 import logging
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import List, Optional
 
 from coding.core.analytics.menthorq_replication_calculator import parse_utc_timestamp
 from coding.core.database.config import DatabaseConfig
 from coding.core.database.repository import DatabaseRepository
 from coding.core.logging.logging_setup import init_logging
-from coding.service.on_chain.gex_history_recalculation_service import GexHistoryRecalculationService
+from coding.service.on_chain.gex_history_recalculation_service import FIRST_CORRECT_HOUR, GexHistoryRecalculationService
 
 logger = logging.getLogger(__name__)
-
-
-FIRST_CORRECT_HOUR = datetime(2026, 7, 13, 17, 0, tzinfo=timezone.utc)
-"""From this hour on the collector computed the rows from the full chain: they must not be overwritten."""
 
 
 def _end(text: str) -> datetime:
