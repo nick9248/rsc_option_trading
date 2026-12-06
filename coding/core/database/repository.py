@@ -8,7 +8,7 @@ import json
 import logging
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from psycopg2.extras import Json, execute_values
 
@@ -2630,6 +2630,47 @@ class DatabaseRepository:
             """, (currency, instrument_name, timestamp, date,
                   open_price, high, low, close, volume))
             logger.debug(f"Saved OHLCV candle for {instrument_name} at {date}: close={close:.2f}")
+
+    def get_onchain_exposure_rows(
+        self, currency: str, before: datetime, start: Optional[datetime] = None
+    ) -> List[Tuple[datetime, str]]:
+        """
+        (snapshot_hour, expiration), the hour UTC-aware, of the ``onchain_analysis_snapshots`` rows with
+        ``start <= snapshot_hour < before``, oldest first.
+        """
+        query = """
+            SELECT snapshot_hour, expiration FROM onchain_analysis_snapshots
+            WHERE currency = %s AND snapshot_hour < %s
+        """
+        params: List[Any] = [currency, before.astimezone(timezone.utc).replace(tzinfo=None)]
+        if start is not None:
+            query += " AND snapshot_hour >= %s"
+            params.append(start.astimezone(timezone.utc).replace(tzinfo=None))
+        with self._db_cursor() as cursor:
+            cursor.execute(query + " ORDER BY snapshot_hour, expiration", params)
+            rows = cursor.fetchall()
+        return [(hour.replace(tzinfo=timezone.utc), expiration) for hour, expiration in rows]
+
+    def update_onchain_exposure(self, currency: str, snapshot_hour: datetime, values_by_expiration: Mapping[str, Any]) -> None:
+        """
+        Overwrite only the GEX/DEX columns of one hour, in one transaction. None is stored as NULL (not computed).
+
+        Args:
+            currency: "BTC" or "ETH".
+            snapshot_hour: Timezone-aware UTC hour.
+            values_by_expiration: Expiry label -> object with total_net_gex, total_net_dex, call_resistance_strike,
+                put_support_strike and hvl_level.
+        """
+        hour = snapshot_hour.astimezone(timezone.utc).replace(tzinfo=None)
+        with self._db_cursor() as cursor:
+            for expiration, values in values_by_expiration.items():
+                cursor.execute("""
+                    UPDATE onchain_analysis_snapshots
+                    SET total_net_gex = %s, total_net_dex = %s, call_resistance_strike = %s,
+                        put_support_strike = %s, hvl_level = %s
+                    WHERE snapshot_hour = %s AND currency = %s AND expiration = %s
+                """, (values.total_net_gex, values.total_net_dex, values.call_resistance_strike,
+                      values.put_support_strike, values.hvl_level, hour, currency, expiration))
 
     def save_onchain_snapshot(
         self,
