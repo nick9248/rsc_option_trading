@@ -27,7 +27,7 @@ Run every script from the repo root, for example `.venv\Scripts\python -m script
 | `backfill_dvol_history.py` | Refreshes the whole DVOL history into `dvol_history` (final close of every completed hourly candle). |
 | `backfill_funding_rate.py` | Fills `funding_rate_history`. |
 | `backfill_ohlcv.py` | Fills `ohlcv_history` with daily candles. |
-| `backfill_gex_dex_history.py` | Recomputes GEX/DEX columns in `onchain_analysis_snapshots` for rows written before the collection bug fix. |
+| `backfill_gex_dex_history.py` | Recalculates the GEX/DEX columns of `onchain_analysis_snapshots` from the full option chain; writes only with `--apply` (try `--database <copy>` first). Rows before 2026-07-13 17:00 UTC need it. The VPS database holds the same rows: repair it there too, or a full re-read from the VPS brings the old values back. |
 | `backfill_volatility_reconstruction.py` | Rebuilds `onchain_volatility_snapshots` from stored data. |
 | `backfill_external_metrics.py` | Obsolete: writes to `external_metrics`, which migration 024 dropped. It fails if run. |
 
