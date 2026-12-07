@@ -1537,11 +1537,11 @@ class DatabaseRepository:
 
     def get_flow_delta_window(self, currency: str, expiration: str, as_of: datetime, hours: int = 24) -> Dict[str, Any]:
         """
-        The delta-adjusted option flow of one expiry over the ``hours`` hours that had ended at or before ``as_of``: sums of the
+        The delta-adjusted option flow of one expiry over the ``hours`` hours over for ``HOUR_SETTLE_MINUTES`` at ``as_of``: sums of the
         hourly rows (HIRO, premium, gross delta, trades), the number of hourly rows present and the newest hour among them.
         """
         as_of_naive = as_of.astimezone(timezone.utc).replace(tzinfo=None)
-        newest_hour = as_of_naive - timedelta(hours=1)                  # an hour is known one hour after it starts
+        newest_hour = as_of_naive - timedelta(hours=1, minutes=self.HOUR_SETTLE_MINUTES)   # its row is written after the hour ends
         with self._db_cursor() as cursor:
             cursor.execute(
                 """

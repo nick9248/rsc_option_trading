@@ -261,9 +261,15 @@ def test_stored_hourly_analysis_is_read_by_write_time_and_never_from_the_future(
     assert max_pain_at(10, 14) == 60000.0
     assert max_pain_at(10, 15) == 61000.0
     assert max_pain_at(9, 14) is None
-    before_second_write = datetime(2026, 11, 6, 9, 25, tzinfo=timezone.utc)
-    assert repository.get_onchain_analysis_snapshot_at_or_before("ETH", "27NOV26", before_second_write) is None
-    row = repository.get_onchain_analysis_snapshot_at_or_before("BTC", "27NOV26", before_second_write)
+    # A row written much later (a backfill) stays hidden until it exists, although its hour is long over.
+    _execute(scratch_connection,
+             "INSERT INTO onchain_analysis_snapshots (snapshot_hour, currency, expiration, max_pain_strike, created_at) VALUES (%s, 'BTC', '27NOV26', %s, %s)",
+             [(hour + timedelta(hours=2), 62000, hour + timedelta(hours=8))])
+    assert max_pain_at(12, 0) == 61000.0
+    assert max_pain_at(17, 0) == 62000.0
+    instant = datetime(2026, 11, 6, 9, 25, tzinfo=timezone.utc)
+    assert repository.get_onchain_analysis_snapshot_at_or_before("ETH", "27NOV26", instant) is None
+    row = repository.get_onchain_analysis_snapshot_at_or_before("BTC", "27NOV26", instant)
     assert row["snapshot_hour"].tzinfo is not None and isinstance(row["max_pain_strike"], float) and row["total_net_gex"] is None
 
 
@@ -281,7 +287,7 @@ def test_flow_window_sums_only_the_24_hours_that_had_ended(repo):
     start = datetime(2026, 11, 5, 0)
     _execute(scratch_connection, "INSERT INTO flow_delta_hourly (snapshot_hour, currency, expiration, hiro_usd, premium_usd, gross_delta_usd, trade_count) "
              "VALUES (%s, 'BTC', '27NOV26', 10, 1, 100, 2)", [(start + timedelta(hours=hour),) for hour in range(0, 48)])
-    window = repository.get_flow_delta_window("BTC", "27NOV26", datetime(2026, 11, 6, 12, tzinfo=timezone.utc))     # hours 11:00 back to 12:00 the day before
+    window = repository.get_flow_delta_window("BTC", "27NOV26", datetime(2026, 11, 6, 12, 15, tzinfo=timezone.utc))     # hours 11:00 back to 12:00 the day before
     assert window == {"hours_present": 24, "newest_hour": datetime(2026, 11, 6, 11, tzinfo=timezone.utc), "hiro_usd": 240.0, "premium_usd": 24.0, "gross_delta_usd": 2400.0, "trade_count": 48}
     empty = repository.get_flow_delta_window("ETH", "27NOV26", datetime(2026, 11, 6, 12, tzinfo=timezone.utc))
     assert empty["hours_present"] == 0 and empty["hiro_usd"] is None
