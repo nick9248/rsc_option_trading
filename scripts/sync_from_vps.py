@@ -52,6 +52,8 @@ VPS_TUNNEL_CONN = {
     "database": "option_trading",
     "user": "nick",
     "password": os.getenv("DB_PASSWORD"),
+    "connect_timeout": 15,                # seconds; a connect that hangs fails instead of waiting forever
+    "options": "-c statement_timeout=300000",  # one page read may take 5 minutes at most
 }
 
 FETCH_BATCH_SIZE = 50_000    # Rows read from the VPS per batch (bounds memory use)
@@ -586,6 +588,9 @@ def open_ssh_tunnel() -> subprocess.Popen:
          # Exit when the local port is taken (e.g. by another sync's tunnel) instead of running
          # without the forward while the connection silently uses the other tunnel.
          "-o", "ExitOnForwardFailure=yes",
+         # A stalled link closes the tunnel after ~45 s, so the database connection fails
+         # with an error instead of waiting forever.
+         "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
          SSH_HOST],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL
@@ -641,6 +646,8 @@ def run():
                 skipped.append(table["name"])
             elif count < 0:
                 errors.append(f"{table['name']}: {msg}")
+            if vps_conn.closed in (1, 2):  # psycopg2: 0 open, 1 closed, 2 broken
+                raise RuntimeError(f"VPS connection lost while syncing {table['name']}; remaining tables not tried")
 
         # 5. Pull VPS health JSON
         _pull_health_json()
