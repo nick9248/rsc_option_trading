@@ -252,22 +252,28 @@ def test_stored_hourly_analysis_is_read_by_write_time_and_never_from_the_future(
     _execute(scratch_connection,
              "INSERT INTO onchain_analysis_snapshots (snapshot_hour, currency, expiration, max_pain_strike, created_at) VALUES (%s, 'BTC', '27NOV26', %s, %s)",
              [(hour, 60000, hour + timedelta(minutes=22)), (hour + timedelta(hours=1), 61000, hour + timedelta(hours=1, minutes=22))])
-    before_second_write = datetime(2026, 11, 6, 9, 10, tzinfo=timezone.utc)                  # the second row exists only from 09:22
-    assert repository.get_onchain_analysis_snapshot_at_or_before("BTC", "27NOV26", before_second_write)["max_pain_strike"] == 60000.0
-    assert repository.get_onchain_analysis_snapshot_at_or_before("BTC", "27NOV26", before_second_write + timedelta(minutes=15))["max_pain_strike"] == 61000.0
-    assert repository.get_onchain_analysis_snapshot_at_or_before("BTC", "27NOV26", datetime(2026, 11, 6, 8, 10, tzinfo=timezone.utc)) is None
+    def max_pain_at(hour_of_day, minute):
+        found = repository.get_onchain_analysis_snapshot_at_or_before("BTC", "27NOV26", datetime(2026, 11, 6, hour_of_day, minute, tzinfo=timezone.utc))
+        return None if found is None else found["max_pain_strike"]
+
+    # A later run of the same hour overwrites the values and keeps created_at, so a row is known only after its hour is over.
+    assert max_pain_at(9, 25) == 60000.0          # the 09:00 row is already written, but its values may still be replaced
+    assert max_pain_at(10, 14) == 60000.0
+    assert max_pain_at(10, 15) == 61000.0
+    assert max_pain_at(9, 14) is None
+    before_second_write = datetime(2026, 11, 6, 9, 25, tzinfo=timezone.utc)
     assert repository.get_onchain_analysis_snapshot_at_or_before("ETH", "27NOV26", before_second_write) is None
     row = repository.get_onchain_analysis_snapshot_at_or_before("BTC", "27NOV26", before_second_write)
     assert row["snapshot_hour"].tzinfo is not None and isinstance(row["max_pain_strike"], float) and row["total_net_gex"] is None
 
 
-def test_stored_hourly_volatility_is_known_one_hour_after_its_hour_starts(repo):
+def test_stored_hourly_volatility_is_known_once_its_hour_is_over(repo):
     repository, scratch_connection = repo
     _execute(scratch_connection, "INSERT INTO onchain_volatility_snapshots (snapshot_hour, currency, expiration, atm_iv) VALUES (%s, 'BTC', '27NOV26', %s)",
              [(datetime(2026, 11, 6, 8), 50.0), (datetime(2026, 11, 6, 9), 52.0)])
-    assert repository.get_onchain_volatility_snapshot_at_or_before("BTC", "27NOV26", datetime(2026, 11, 6, 9, 30, tzinfo=timezone.utc))["atm_iv"] == 50.0
-    assert repository.get_onchain_volatility_snapshot_at_or_before("BTC", "27NOV26", datetime(2026, 11, 6, 10, 0, tzinfo=timezone.utc))["atm_iv"] == 52.0
-    assert repository.get_onchain_volatility_snapshot_at_or_before("BTC", "27NOV26", datetime(2026, 11, 6, 8, 59, tzinfo=timezone.utc)) is None
+    assert repository.get_onchain_volatility_snapshot_at_or_before("BTC", "27NOV26", datetime(2026, 11, 6, 10, 14, tzinfo=timezone.utc))["atm_iv"] == 50.0
+    assert repository.get_onchain_volatility_snapshot_at_or_before("BTC", "27NOV26", datetime(2026, 11, 6, 10, 15, tzinfo=timezone.utc))["atm_iv"] == 52.0
+    assert repository.get_onchain_volatility_snapshot_at_or_before("BTC", "27NOV26", datetime(2026, 11, 6, 9, 14, tzinfo=timezone.utc)) is None
 
 
 def test_flow_window_sums_only_the_24_hours_that_had_ended(repo):
