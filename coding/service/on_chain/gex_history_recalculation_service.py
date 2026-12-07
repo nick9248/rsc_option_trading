@@ -2,7 +2,8 @@
 Rebuild the stored GEX/DEX columns of `onchain_analysis_snapshots` from the full option chain in `snapshots`.
 
 Rows written before the collector attached Greeks (fixed 2026-07-13) were first refilled from `hourly_snapshots`, which holds only
-the instruments traded in that hour, so their walls, HVL and totals are mostly wrong.
+the instruments traded in that hour, so their walls, HVL and totals are mostly wrong. Rows from then until 2026-08-25 used older rules
+(gamma priced at a future instead of the index, and an HVL fallback that gave a level where there is no sign change).
 """
 import logging
 from dataclasses import dataclass
@@ -16,8 +17,8 @@ from coding.core.database.repository import DatabaseRepository
 
 logger = logging.getLogger(__name__)
 
-FIRST_CORRECT_HOUR = datetime(2026, 7, 13, 17, 0, tzinfo=timezone.utc)
-"""From this hour on the collector computed the rows from the full chain: they must not be overwritten."""
+FIRST_CORRECT_HOUR = datetime(2026, 8, 25, 15, 0, tzinfo=timezone.utc)
+"""From this hour on the collector computed the rows with the current rules: they must not be overwritten."""
 
 MAXIMUM_INDEX_PRICE_AGE = timedelta(minutes=15)
 """Oldest stored trade whose index price still counts as the index of the capture."""

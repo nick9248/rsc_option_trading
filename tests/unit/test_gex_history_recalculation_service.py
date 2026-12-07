@@ -118,7 +118,7 @@ def test_an_hour_without_a_capture_becomes_not_computed(repository):
 
 
 def test_rows_from_the_cutoff_on_are_left_alone(repository):
-    later = datetime(2026, 7, 14, 0, 0, tzinfo=timezone.utc)
+    later = FIRST_CORRECT_HOUR
     _add_capture(repository, later.replace(minute=1), 105_000)
     _add_stored_row(repository, later, later.replace(minute=2))
     before = _stored(repository)
