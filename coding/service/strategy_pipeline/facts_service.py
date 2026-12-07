@@ -1,9 +1,9 @@
 """
 Builds the facts of one expiry as of any instant, from stored data only (read only, point in time).
 
-Nothing here looks at data that did not exist at ``as_of``: each stored hourly row is used only once it was written (or, for tables without a
-write time, once its hour had ended; the full-chain implied volatility needs both conditions), and a row older than three hours is treated as
-missing. The same code serves a live run (as_of = now, after the sync) and a replay of any past instant.
+Nothing here looks at data that did not exist at ``as_of``: a stored hourly row is used only once its hour is over for 15 minutes (a later
+collector run of the hour overwrites it), and, for tables with a write time, only once it was written. A row whose hour started more than three
+hours and 15 minutes ago is treated as missing. The same code serves a live run (as_of = now, after the sync) and a replay of any past instant.
 """
 
 import logging
@@ -113,7 +113,8 @@ class FactsAsOfService:
         """The row, or None when its hour is older than the freshness limit at ``as_of``."""
         if row is None:
             return None
-        if (as_of - row["snapshot_hour"]) > timedelta(hours=MAX_SNAPSHOT_AGE_HOURS):
+        limit = timedelta(hours=MAX_SNAPSHOT_AGE_HOURS, minutes=DatabaseRepository.HOUR_SETTLE_MINUTES)   # rows appear that much later
+        if (as_of - row["snapshot_hour"]) > limit:
             return None
         return row
 
