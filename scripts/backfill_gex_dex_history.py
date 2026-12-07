@@ -5,8 +5,8 @@ from the full option chain.
 Without --apply nothing is written. Try a copy of the database first (--database).
 
 Usage:
-    python -m scripts.backfill_gex_dex_history --before 2026-07-13T17:00 --database option_trading_copy
-    python -m scripts.backfill_gex_dex_history --before 2026-07-13T17:00 --database option_trading_copy --apply
+    python -m scripts.backfill_gex_dex_history --database option_trading_copy
+    python -m scripts.backfill_gex_dex_history --database option_trading_copy --apply
 """
 import argparse
 import logging
@@ -33,7 +33,7 @@ def parse_args(arguments: Optional[List[str]] = None) -> argparse.Namespace:
     """Command line options."""
     parser = argparse.ArgumentParser(description="Recalculate stored GEX/DEX rows from the full option chain.")
     parser.add_argument("--before", type=_end, default=FIRST_CORRECT_HOUR,
-                        help="UTC end, exclusive (default and latest allowed: 2026-07-13T17:00).")
+                        help=f"UTC end, exclusive (default and latest allowed: {FIRST_CORRECT_HOUR:%Y-%m-%dT%H:%M}).")
     parser.add_argument("--start", type=parse_utc_timestamp, default=None, help="UTC start (default: the first row).")
     parser.add_argument("--currency", choices=["BTC", "ETH", "both"], default="both")
     parser.add_argument("--database", default=None, help="Database name (default: DB_NAME).")
