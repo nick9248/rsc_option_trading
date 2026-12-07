@@ -1466,11 +1466,17 @@ class DatabaseRepository:
             converted[column] = value
         return converted
 
+    HOUR_SETTLE_MINUTES = 15
+    """
+    Minutes after an hour's end before its row counts as final. Every collector run of an hour overwrites the hour's row (and keeps
+    ``created_at`` of the first write), and a run that started just before the end still writes to that hour.
+    """
+
     def get_onchain_analysis_snapshot_at_or_before(self, currency: str, expiration: str, as_of: datetime) -> Optional[Dict[str, Any]]:
         """
-        The newest stored hourly analysis of one expiry that was WRITTEN at or before ``as_of`` (its ``created_at``, about 20 minutes
-        after the hour it describes; the database default stamps it in UTC: on the stored data it is 2 to 58 minutes after the hour, never
-        negative and never an hour more): max pain, put/call ratios, GEX and DEX totals, key levels, open-interest shares.
+        The newest stored hourly analysis of one expiry that is certainly known at ``as_of``: written by then (``created_at``, stamped in UTC
+        by the database) AND its hour over for ``HOUR_SETTLE_MINUTES``. Holds max pain, put/call ratios, GEX and DEX totals, key levels
+        and open-interest shares.
 
         Returns:
             A dict of the columns (numbers as floats, NULL as None, ``snapshot_hour`` and ``created_at`` UTC-aware), or None.
@@ -1479,21 +1485,18 @@ class DatabaseRepository:
         with self._db_cursor() as cursor:
             cursor.execute(
                 f"SELECT {', '.join(self._ANALYSIS_COLUMNS)} FROM onchain_analysis_snapshots "
-                "WHERE currency = %s AND expiration = %s AND created_at <= %s ORDER BY snapshot_hour DESC LIMIT 1",
-                (currency, expiration, as_of_naive))
+                "WHERE currency = %s AND expiration = %s AND created_at <= %s "
+                "AND snapshot_hour + interval '1 hour' + make_interval(mins => %s) <= %s ORDER BY snapshot_hour DESC LIMIT 1",
+                (currency, expiration, as_of_naive, self.HOUR_SETTLE_MINUTES, as_of_naive))
             row = cursor.fetchone()
         return None if row is None else self._row_dict(self._ANALYSIS_COLUMNS, row)
 
     _SKEW_COLUMNS = ("snapshot_hour", "atm_iv_interp", "call_25d_iv", "put_25d_iv")
-    SKEW_SETTLE_MINUTES = 15
-    """Minutes after an hour's end before its row counts as final: a collector run that started just before the end still writes to that hour."""
 
     def get_volatility_skew_at_or_before(self, currency: str, expiration: str, as_of: datetime) -> Optional[Dict[str, Any]]:
         """
         The newest hourly full-chain implied volatility of one expiry (at the money, 25-delta call and put, in percent) that is certainly known
-        at ``as_of``: written by then (``created_at``, stored in UTC on the collector's server) AND its hour over for ``SKEW_SETTLE_MINUTES``.
-        The second condition is needed because a later collector run of the same hour overwrites the values and keeps ``created_at``, also a run
-        that started just before the hour ended.
+        at ``as_of``: written by then (``created_at``, stored in UTC on the collector's server) AND its hour over for ``HOUR_SETTLE_MINUTES``.
 
         This table (``volatility_skew_history``, migration 018) replaced the 25-delta and at-the-money columns of
         ``onchain_volatility_snapshots``, which come from a few traded instruments and are degenerate.
@@ -1504,22 +1507,23 @@ class DatabaseRepository:
                 f"SELECT {', '.join(self._SKEW_COLUMNS)} FROM volatility_skew_history "
                 "WHERE currency = %s AND expiration = %s AND created_at <= %s "
                 "AND snapshot_hour + interval '1 hour' + make_interval(mins => %s) <= %s ORDER BY snapshot_hour DESC LIMIT 1",
-                (currency, expiration, as_of_naive, self.SKEW_SETTLE_MINUTES, as_of_naive))
+                (currency, expiration, as_of_naive, self.HOUR_SETTLE_MINUTES, as_of_naive))
             row = cursor.fetchone()
         return None if row is None else self._row_dict(self._SKEW_COLUMNS, row)
 
     def get_onchain_volatility_snapshot_at_or_before(self, currency: str, expiration: str, as_of: datetime) -> Optional[Dict[str, Any]]:
         """
         The newest stored hourly volatility analysis of one expiry (ATM IV, 25-delta skew, variance risk premium, realised volatility,
-        IV percentile, expected moves, vanna and charm) whose hour had ended at or before ``as_of`` (the table has no write time: a
-        row is taken to be known one hour after its ``snapshot_hour``; rows made later by the backfill are computed as of their hour).
+        IV percentile, expected moves, vanna and charm) whose hour was over for ``HOUR_SETTLE_MINUTES`` at ``as_of`` (the table has no
+        write time; rows made later by the backfill are computed as of their hour).
         """
         as_of_naive = as_of.astimezone(timezone.utc).replace(tzinfo=None)
         with self._db_cursor() as cursor:
             cursor.execute(
                 f"SELECT {', '.join(self._VOLATILITY_COLUMNS)} FROM onchain_volatility_snapshots "
-                "WHERE currency = %s AND expiration = %s AND snapshot_hour + interval '1 hour' <= %s ORDER BY snapshot_hour DESC LIMIT 1",
-                (currency, expiration, as_of_naive))
+                "WHERE currency = %s AND expiration = %s AND snapshot_hour + interval '1 hour' + make_interval(mins => %s) <= %s "
+                "ORDER BY snapshot_hour DESC LIMIT 1",
+                (currency, expiration, self.HOUR_SETTLE_MINUTES, as_of_naive))
             row = cursor.fetchone()
         return None if row is None else self._row_dict(self._VOLATILITY_COLUMNS, row)
 
@@ -1533,11 +1537,11 @@ class DatabaseRepository:
 
     def get_flow_delta_window(self, currency: str, expiration: str, as_of: datetime, hours: int = 24) -> Dict[str, Any]:
         """
-        The delta-adjusted option flow of one expiry over the ``hours`` hours that had ended at or before ``as_of``: sums of the
+        The delta-adjusted option flow of one expiry over the ``hours`` hours over for ``HOUR_SETTLE_MINUTES`` at ``as_of``: sums of the
         hourly rows (HIRO, premium, gross delta, trades), the number of hourly rows present and the newest hour among them.
         """
         as_of_naive = as_of.astimezone(timezone.utc).replace(tzinfo=None)
-        newest_hour = as_of_naive - timedelta(hours=1)                  # an hour is known one hour after it starts
+        newest_hour = as_of_naive - timedelta(hours=1, minutes=self.HOUR_SETTLE_MINUTES)   # its row is written after the hour ends
         with self._db_cursor() as cursor:
             cursor.execute(
                 """
