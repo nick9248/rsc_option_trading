@@ -66,3 +66,17 @@ def test_the_loader_reads_complete_files_and_refuses_gaps_and_empty_files(tmp_pa
     write_candles(tmp_path, [])
     with pytest.raises(ValueError, match="no rows"):
         service.load_candles("BTC", folder=tmp_path)
+
+
+def test_the_tail_benchmark_counts_hours_whose_next_four_weeks_fell_by_the_size_hand_checked():
+    closes = np.concatenate([np.full(1000, 100.0), np.full(2000, 85.0)])                  # one 15% fall at hour 1000
+    times = np.arange(len(closes), dtype=float) * HOUR
+    series = normalise(closes, closes, closes, RISE)
+    shares = service.baseline_tail(series, times, int(times[-1]) + HOUR)
+    window = service.TAIL_HORIZON_HOURS
+    usable = range(len(closes) - 1 - window + 1)
+    for size in (0.10, 0.15):
+        hits = sum(1 for hour in usable if closes[hour + 1:hour + 1 + window].min() <= closes[hour] * (1 - size) + 1e-9)
+        assert shares[size] == pytest.approx(hits / len(usable))
+    assert 0.2 < shares[0.10] < 0.4 and shares[0.10] == shares[0.15]          # hours 328..999 see the fall: 672 of 2329
+    assert service.baseline_tail(series, times, int(times[100])) is None
