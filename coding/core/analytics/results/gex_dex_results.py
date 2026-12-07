@@ -299,9 +299,7 @@ class GexDexResult:
     def to_dict(self) -> Dict[str, Any]:
         """
         Reproduce the legacy ``GexDexCalculator.calculate()`` /
-        ``aggregate_across_expirations()`` dict shape. Consumed by
-        ``repository.save_onchain_snapshot`` and
-        ``scripts/backfill_gex_dex_history.py::_extract_update_values``.
+        ``aggregate_across_expirations()`` dict shape.
         """
         strike_data: Dict[float, Dict[str, float]] = {
             row.strike: {

@@ -11,8 +11,8 @@ migration 040 (`strategy_picks`).
    a few traded instruments (migration 018). The variance risk premium is computed from that implied volatility and the 30-day realised one. From the older
    table: the expected moves (from DVOL), and the put/call ratios by moneyness, vanna and charm, which cover only the instruments traded in the hour
    (the facts say so). The DVOL percentile is computed as of the instant. Everything is read as of the instant:
-   a stored row counts once it was written (or its hour had ended; the full-chain implied volatility needs both, with 15 minutes after the hour's end,
-   because a later collector run overwrites the row), a row older than 3 hours is missing, and what was not recorded is
+   a stored hourly row counts once its hour is over for 15 minutes (a later collector run overwrites it) and, where the table has a write time, once it
+   was written; a row whose hour started more than 3 hours 15 minutes ago is missing, and what was not recorded is
    "not recorded", never 0 (the collector zero-fills empty buckets; those are treated as missing). Coverage: levels since 2026-03-15,
    implied volatility and skew since 2026-08-25 (other volatility figures since 2026-07-14), flow since 2026-08-25.
 2. **Candidates and metrics**: every defined-risk structure the stored chain offers (see scoring_lab.md), with exact costs and the expected
@@ -53,7 +53,8 @@ pipeline-1: the shortlist showed a flat-volatility "implied view" that ignored s
 no evidence yet that the model beats the average candidate.
 
 pipeline-3 to pipeline-5: see the sections below. pipeline-6: the facts take the at-the-money and 25-delta implied volatility, the skew and the variance risk
-premium from the full-chain table.
+premium from the full-chain table. pipeline-7 (2026-12-07): stored hourly rows count only once their hour is over for 15 minutes; replays before it
+could read values captured later.
 
 ## Venue (Derive) and method pipeline-3
 Since the scale-free change of 2026-11-22 the live runner passes no venue: the following describes the venue path the service still offers, not the Analysis tab.
